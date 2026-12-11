@@ -1,17 +1,3 @@
---[[
-CANVAS MAPS v0.9 - BUILDING CATALOG (CUMULATIVE FROM v0.8)
-Mempertahankan sistem v0.7: autosave, load/save, export/import JSON,
-tools, renderer, settings, draggable editor, launcher, dan floating bubble.
-Perbaikan:
-- selectedTool memakai nama tool yang benar ("Dirt Road").
-- cfg dideklarasikan sebelum addObject agar scope Lua benar.
-- Launcher 200x200 dan editor utama dipusatkan.
-- Tombol launcher menjadi MULAI.
-- Posisi tengah tetap terjaga saat ukuran editor berubah.
-- Katalog bangunan dengan kategori dan subjenis.
-- Metadata kategori, subjenis, ukuran, dan titik masuk bangunan disimpan.
-]]
-
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
@@ -71,7 +57,7 @@ local function loadData()
 end
 
 loadData()
-mapData.version = 9
+mapData.version = 10
 mapData.mapId = mapData.mapId or "COR-MAP-001"
 mapData.objects = mapData.objects or {}
 mapData.roadNodes = mapData.roadNodes or {}
@@ -266,10 +252,10 @@ label(toolbar, "TOOLS", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(9, 7), 11)
 
 local selectedTool = "Dirt Road"
 local buildingPanel = nil
-local tools = {"Dirt Road", "Paving", "Asphalt", "Building", "Rice Field", "River", "Bridge", "Landmark", "Erase"}
+local tools = {"Select / Move", "Dirt Road", "Paving", "Asphalt", "Building", "Rice Field", "River", "Bridge", "Landmark", "Erase"}
 local toolButtons = {}
 for i, toolName in ipairs(tools) do
-    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 27), UDim2.fromOffset(8, 32 + (i - 1) * 29))
+    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 32 + (i - 1) * 26))
     toolButtons[toolName] = b
     b.MouseButton1Click:Connect(function()
         if toolName == "Building" then
@@ -292,6 +278,8 @@ saveButton.BackgroundColor3 = Color3.fromRGB(45, 105, 78)
 local loadButton = button(toolbar, "LOAD FILE", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 332))
 local exportButton = button(toolbar, "EXPORT JSON", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 364))
 local importButton = button(toolbar, "IMPORT JSON", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 396))
+local resetMapButton = button(toolbar, "RESET MAP", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 428))
+resetMapButton.BackgroundColor3 = Color3.fromRGB(125, 62, 62)
 
 local canvas = Instance.new("ScrollingFrame")
 canvas.Name = "MapCanvas"
@@ -459,7 +447,66 @@ local status = label(main, "Auto Save: data objek + ID + alamat", UDim2.new(1, -
 status.TextColor3 = Color3.fromRGB(165, 190, 175)
 
 local rendered = {}
-local function renderObjects()
+local selectedObjectId = nil
+local moveMode = "Buttons"
+local moveStep = 8
+local renderObjects
+local queueAutosave
+local showTextPopup
+local updateMoveSelection
+
+local function findObjectAt(x, y)
+    for i = #mapData.objects, 1, -1 do
+        local obj = mapData.objects[i]
+        local w, h = tonumber(obj.w) or 36, tonumber(obj.h) or 28
+        if x >= (obj.x or 0) - 6 and x <= (obj.x or 0) + w + 6
+            and y >= (obj.y or 0) - 6 and y <= (obj.y or 0) + h + 6 then
+            return obj
+        end
+    end
+    return nil
+end
+
+local function selectObject(obj)
+    selectedObjectId = obj and obj.id or nil
+    if updateMoveSelection then updateMoveSelection() end
+    if renderObjects then renderObjects() end
+end
+
+local function moveSelected(dx, dy)
+    if not selectedObjectId then
+        status.Text = "Pilih objek terlebih dahulu dengan tool Select / Move"
+        return
+    end
+    for _, obj in ipairs(mapData.objects) do
+        if obj.id == selectedObjectId then
+            local oldX, oldY = tonumber(obj.x) or 0, tonumber(obj.y) or 0
+            local newX = math.clamp(oldX + dx, 0, math.max(0, cfg.canvasWidth - (tonumber(obj.w) or 36)))
+            local newY = math.clamp(oldY + dy, 0, math.max(0, cfg.canvasHeight - (tonumber(obj.h) or 28)))
+            local actualDX, actualDY = newX - oldX, newY - oldY
+            obj.x, obj.y = newX, newY
+            if type(obj.mapPosition) == "table" then
+                obj.mapPosition.x = newX
+                obj.mapPosition.y = newY
+            else
+                obj.mapPosition = {x = newX, y = newY}
+            end
+            if type(obj.entrance) == "table" then
+                obj.entrance.x = (tonumber(obj.entrance.x) or oldX) + actualDX
+                obj.entrance.y = (tonumber(obj.entrance.y) or oldY) + actualDY
+            end
+            renderObjects()
+            queueAutosave()
+            status.Text = "Objek " .. tostring(obj.id) .. " dipindahkan"
+            return
+        end
+    end
+    selectedObjectId = nil
+    if updateMoveSelection then updateMoveSelection() end
+    renderObjects()
+end
+
+renderObjects = function()
     for _, item in ipairs(rendered) do
         if item and item.Parent then item:Destroy() end
     end
@@ -477,6 +524,14 @@ local function renderObjects()
             holder.Rotation = obj.rotation or 0
             holder.Parent = grid
             table.insert(rendered, holder)
+            if obj.id == selectedObjectId then
+                local selection = Instance.new("UIStroke")
+                selection.Name = "SelectedOutline"
+                selection.Color = Color3.fromRGB(75, 190, 255)
+                selection.Thickness = 3
+                selection.Transparency = 0
+                selection.Parent = holder
+            end
 
             local function part(name, pos, size, color, transparency)
                 local f = Instance.new("Frame")
@@ -547,7 +602,7 @@ end
 renderObjects()
 
 local saveQueued = false
-local function queueAutosave()
+queueAutosave = function()
     if saveQueued then return end
     saveQueued = true
     task.delay(1.2, function()
@@ -619,7 +674,33 @@ canvas.InputBegan:Connect(function(input)
         local p = input.Position
         local localX = p.X - canvas.AbsolutePosition.X + canvas.CanvasPosition.X
         local localY = p.Y - canvas.AbsolutePosition.Y + canvas.CanvasPosition.Y
-        addObject(localX, localY)
+        local hit = findObjectAt(localX, localY)
+
+        if selectedTool == "Select / Move" then
+            selectObject(hit)
+            if hit then
+                status.Text = "Terpilih: " .. tostring(hit.name or hit.id) .. " | Gunakan kontrol gerak"
+            else
+                status.Text = "Tidak ada objek pada titik tersebut"
+            end
+        elseif selectedTool == "Erase" then
+            if hit then
+                for i = #mapData.objects, 1, -1 do
+                    if mapData.objects[i].id == hit.id then
+                        table.remove(mapData.objects, i)
+                        break
+                    end
+                end
+                if selectedObjectId == hit.id then selectedObjectId = nil end
+                renderObjects()
+                if updateMoveSelection then updateMoveSelection() end
+                queueAutosave()
+            end
+        elseif hit then
+            selectObject(hit)
+        else
+            addObject(localX, localY)
+        end
     end
 end)
 
@@ -634,13 +715,15 @@ loadButton.MouseButton1Click:Connect(function()
         mapData.objects = mapData.objects or {}
         mapData.roadNodes = mapData.roadNodes or {}
         mapData.roadEdges = mapData.roadEdges or {}
-        mapData.version = 9
+        mapData.version = 10
+        selectedObjectId = nil
         renderObjects()
+        if updateMoveSelection then updateMoveSelection() end
     end
     status.Text = message
 end)
 
-local function showTextPopup(titleText, initialText, onSubmit)
+showTextPopup = function(titleText, initialText, onSubmit)
     local popup = Instance.new("Frame")
     popup.AnchorPoint = Vector2.new(0.5, 0.5)
     popup.Size = UDim2.fromOffset(500, 330)
@@ -705,13 +788,155 @@ importButton.MouseButton1Click:Connect(function()
             cfg.canvasHeight = tonumber(cfg.canvasHeight) or 900
             cfg.transparency = tonumber(cfg.transparency) or 0.08
             cfg.scale = tonumber(cfg.scale) or 1
-            mapData.version = 9
+            mapData.version = 10
+            selectedObjectId = nil
             renderObjects()
+            if updateMoveSelection then updateMoveSelection() end
             queueAutosave()
             status.Text = "JSON berhasil diimpor"
         else
             status.Text = "JSON tidak valid"
         end
+    end)
+end)
+
+-- PANEL PEMINDAHAN OBJEK: tombol arah dan joystick analog.
+local movePanel = Instance.new("Frame")
+movePanel.Name = "ObjectMovementPanel"
+movePanel.Size = UDim2.fromOffset(190, 190)
+movePanel.Position = UDim2.new(1, -202, 1, -202)
+movePanel.BackgroundColor3 = Color3.fromRGB(25, 32, 43)
+movePanel.BackgroundTransparency = 0.04
+movePanel.ZIndex = 18
+movePanel.Parent = main
+corner(movePanel, 10)
+stroke(movePanel, 0.2)
+
+local moveTitle = label(movePanel, "GERAKKAN OBJEK", UDim2.new(1, -12, 0, 22), UDim2.fromOffset(8, 4), 10)
+moveTitle.ZIndex = 19
+local selectedLabel = label(movePanel, "Belum ada objek dipilih", UDim2.new(1, -12, 0, 18), UDim2.fromOffset(8, 25), 8)
+selectedLabel.TextColor3 = Color3.fromRGB(170, 190, 210)
+selectedLabel.ZIndex = 19
+
+local buttonMode = button(movePanel, "TOMBOL", UDim2.fromOffset(78, 24), UDim2.fromOffset(8, 47))
+local joystickMode = button(movePanel, "JOYSTICK", UDim2.fromOffset(88, 24), UDim2.fromOffset(92, 47))
+buttonMode.ZIndex, joystickMode.ZIndex = 19, 19
+
+local directionPad = Instance.new("Frame")
+directionPad.Name = "DirectionPad"
+directionPad.BackgroundTransparency = 1
+directionPad.Size = UDim2.fromOffset(112, 104)
+directionPad.Position = UDim2.fromOffset(8, 78)
+directionPad.ZIndex = 19
+directionPad.Parent = movePanel
+local function directionButton(textValue, x, y, dx, dy)
+    local b = button(directionPad, textValue, UDim2.fromOffset(32, 30), UDim2.fromOffset(x, y))
+    b.ZIndex = 20
+    b.MouseButton1Click:Connect(function() moveSelected(dx * moveStep, dy * moveStep) end)
+    return b
+end
+directionButton("↑", 40, 0, 0, -1)
+directionButton("←", 4, 34, -1, 0)
+directionButton("↓", 40, 34, 0, 1)
+directionButton("→", 76, 34, 1, 0)
+local stepDown = button(directionPad, "−", UDim2.fromOffset(32, 25), UDim2.fromOffset(4, 72))
+local stepValue = label(directionPad, "8 px", UDim2.fromOffset(42, 25), UDim2.fromOffset(39, 72), 9)
+local stepUp = button(directionPad, "+", UDim2.fromOffset(32, 25), UDim2.fromOffset(82, 72))
+stepDown.ZIndex, stepUp.ZIndex, stepValue.ZIndex = 20, 20, 20
+stepDown.MouseButton1Click:Connect(function() moveStep = math.max(1, moveStep - 1); stepValue.Text = tostring(moveStep) .. " px" end)
+stepUp.MouseButton1Click:Connect(function() moveStep = math.min(64, moveStep + 1); stepValue.Text = tostring(moveStep) .. " px" end)
+
+local joystickBase = Instance.new("Frame")
+joystickBase.Name = "AnalogJoystick"
+joystickBase.Size = UDim2.fromOffset(92, 92)
+joystickBase.Position = UDim2.fromOffset(49, 83)
+joystickBase.BackgroundColor3 = Color3.fromRGB(43, 55, 70)
+joystickBase.Visible = false
+joystickBase.Active = true
+joystickBase.ZIndex = 19
+joystickBase.Parent = movePanel
+corner(joystickBase, 46)
+stroke(joystickBase, 0.15)
+local joystickKnob = Instance.new("Frame")
+joystickKnob.Size = UDim2.fromOffset(36, 36)
+joystickKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+joystickKnob.Position = UDim2.fromScale(0.5, 0.5)
+joystickKnob.BackgroundColor3 = Color3.fromRGB(83, 158, 205)
+joystickKnob.ZIndex = 20
+joystickKnob.Parent = joystickBase
+corner(joystickKnob, 18)
+
+updateMoveSelection = function()
+    local found
+    for _, obj in ipairs(mapData.objects) do
+        if obj.id == selectedObjectId then found = obj break end
+    end
+    selectedLabel.Text = found and (tostring(found.name or found.id)) or "Belum ada objek dipilih"
+end
+
+local function setMoveMode(mode)
+    moveMode = mode
+    local buttonsMode = mode == "Buttons"
+    directionPad.Visible = buttonsMode
+    joystickBase.Visible = not buttonsMode
+    buttonMode.BackgroundColor3 = buttonsMode and Color3.fromRGB(54, 105, 145) or Color3.fromRGB(48, 59, 76)
+    joystickMode.BackgroundColor3 = not buttonsMode and Color3.fromRGB(54, 105, 145) or Color3.fromRGB(48, 59, 76)
+end
+buttonMode.MouseButton1Click:Connect(function() setMoveMode("Buttons") end)
+joystickMode.MouseButton1Click:Connect(function() setMoveMode("Joystick") end)
+setMoveMode("Buttons")
+
+local joystickInput = nil
+local joystickVector = Vector2.zero
+local function updateJoystick(screenPosition)
+    local center = joystickBase.AbsolutePosition + joystickBase.AbsoluteSize / 2
+    local delta = Vector2.new(screenPosition.X - center.X, screenPosition.Y - center.Y)
+    local radius = 28
+    if delta.Magnitude > radius then delta = delta.Unit * radius end
+    joystickKnob.Position = UDim2.fromOffset(46 + delta.X, 46 + delta.Y)
+    joystickVector = Vector2.new(delta.X / radius, delta.Y / radius)
+end
+local function finishJoystick()
+    joystickInput = nil
+    joystickVector = Vector2.zero
+    joystickKnob.Position = UDim2.fromScale(0.5, 0.5)
+end
+joystickBase.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        joystickInput = input
+        updateJoystick(input.Position)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if joystickInput and ((joystickInput.UserInputType == Enum.UserInputType.Touch and input == joystickInput)
+        or (joystickInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)) then
+        updateJoystick(input.Position)
+        if joystickVector.Magnitude > 0.18 then
+            moveSelected(joystickVector.X * moveStep * 0.35, joystickVector.Y * moveStep * 0.35)
+        end
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if joystickInput and (input == joystickInput or input.UserInputType == Enum.UserInputType.MouseButton1) then
+        finishJoystick()
+    end
+end)
+
+resetMapButton.MouseButton1Click:Connect(function()
+    showTextPopup("RESET MAP - konfirmasi", "Ketik RESET untuk menghapus seluruh objek, node jalan, dan koneksi pada peta ini.", function(answer)
+        if string.upper((answer or ""):gsub("%s+", "")) ~= "RESET" then
+            status.Text = "Reset dibatalkan: konfirmasi tidak cocok"
+            return
+        end
+        mapData.objects = {}
+        mapData.roadNodes = {}
+        mapData.roadEdges = {}
+        mapData.nextObjectId = 1
+        selectedObjectId = nil
+        renderObjects()
+        updateMoveSelection()
+        queueAutosave()
+        status.Text = "Peta berhasil direset"
     end)
 end)
 
