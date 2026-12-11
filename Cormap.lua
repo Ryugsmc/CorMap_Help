@@ -1,10 +1,15 @@
 --[[
-CANVAS MAPS v0.7 - MAP OBJECT LIBRARY
-Manual COR world-map editor with floating bubble + persistent autosave.
-Data is stored locally through executor file APIs when available:
-  CanvasMaps/COR_Map.json
-If file APIs are unavailable, the editor remains usable but data only lasts
-for the current script session. Export/Import JSON are provided as fallback.
+CANVAS MAPS v0.9 - BUILDING CATALOG (CUMULATIVE FROM v0.8)
+Mempertahankan sistem v0.7: autosave, load/save, export/import JSON,
+tools, renderer, settings, draggable editor, launcher, dan floating bubble.
+Perbaikan:
+- selectedTool memakai nama tool yang benar ("Dirt Road").
+- cfg dideklarasikan sebelum addObject agar scope Lua benar.
+- Launcher 200x200 dan editor utama dipusatkan.
+- Tombol launcher menjadi MULAI.
+- Posisi tengah tetap terjaga saat ukuran editor berubah.
+- Katalog bangunan dengan kategori dan subjenis.
+- Metadata kategori, subjenis, ukuran, dan titik masuk bangunan disimpan.
 ]]
 
 local Players = game:GetService("Players")
@@ -21,9 +26,7 @@ local FILE_API = type(writefile) == "function"
 
 local function ensureFolder()
     if type(makefolder) == "function" and type(isfolder) == "function" then
-        if not isfolder(DATA_FOLDER) then
-            pcall(makefolder, DATA_FOLDER)
-        end
+        if not isfolder(DATA_FOLDER) then pcall(makefolder, DATA_FOLDER) end
     end
 end
 
@@ -67,12 +70,14 @@ local function loadData()
     return true, "Peta berhasil dimuat"
 end
 
--- Load previous map before building the interface.
 loadData()
-mapData.version = 7
+mapData.version = 9
 mapData.mapId = mapData.mapId or "COR-MAP-001"
+mapData.objects = mapData.objects or {}
 mapData.roadNodes = mapData.roadNodes or {}
 mapData.roadEdges = mapData.roadEdges or {}
+mapData.settings = mapData.settings or {}
+
 local maxId = 0
 for _, obj in ipairs(mapData.objects) do
     if type(obj) == "table" then
@@ -81,6 +86,64 @@ for _, obj in ipairs(mapData.objects) do
     end
 end
 mapData.nextObjectId = math.max(tonumber(mapData.nextObjectId) or 1, maxId + 1)
+
+-- cfg harus berada di scope sebelum addObject didefinisikan.
+local cfg = mapData.settings
+cfg.editorWidth = tonumber(cfg.editorWidth) or 820
+cfg.editorHeight = tonumber(cfg.editorHeight) or 520
+cfg.canvasWidth = tonumber(cfg.canvasWidth) or 1200
+cfg.canvasHeight = tonumber(cfg.canvasHeight) or 900
+cfg.transparency = tonumber(cfg.transparency) or 0.08
+cfg.scale = tonumber(cfg.scale) or 1
+
+
+-- Katalog bangunan. Data ini disimpan pada objek agar siap dipakai sistem peta berikutnya.
+local BUILDING_TYPES = {
+    ["Rumah kecil"] = {category="Permukiman", w=38, h=34, body=Color3.fromRGB(196,180,145), roof=Color3.fromRGB(145,70,62)},
+    ["Rumah sedang"] = {category="Permukiman", w=48, h=40, body=Color3.fromRGB(205,190,155), roof=Color3.fromRGB(150,76,65)},
+    ["Rumah besar"] = {category="Permukiman", w=58, h=48, body=Color3.fromRGB(213,199,166), roof=Color3.fromRGB(135,65,58)},
+    ["Rumah bertingkat"] = {category="Permukiman", w=52, h=58, body=Color3.fromRGB(190,194,198), roof=Color3.fromRGB(75,91,110)},
+    ["Kompleks perumahan"] = {category="Permukiman", w=76, h=58, body=Color3.fromRGB(192,184,160), roof=Color3.fromRGB(120,75,68)},
+
+    ["Toko kecil"] = {category="Pertokoan", w=42, h=38, body=Color3.fromRGB(190,195,178), roof=Color3.fromRGB(60,116,145)},
+    ["Toko sedang"] = {category="Pertokoan", w=52, h=44, body=Color3.fromRGB(196,200,185), roof=Color3.fromRGB(55,105,140)},
+    ["Toko besar"] = {category="Pertokoan", w=66, h=52, body=Color3.fromRGB(205,205,190), roof=Color3.fromRGB(55,95,130)},
+    ["Ruko"] = {category="Pertokoan", w=42, h=56, body=Color3.fromRGB(190,190,184), roof=Color3.fromRGB(70,95,125)},
+    ["Minimarket"] = {category="Pertokoan", w=58, h=46, body=Color3.fromRGB(205,210,195), roof=Color3.fromRGB(55,130,95)},
+    ["Pasar"] = {category="Pertokoan", w=76, h=58, body=Color3.fromRGB(190,190,170), roof=Color3.fromRGB(170,120,65)},
+
+    ["Sekolah"] = {category="Fasilitas umum", w=72, h=58, body=Color3.fromRGB(215,195,145), roof=Color3.fromRGB(155,70,60)},
+    ["Rumah sakit"] = {category="Fasilitas umum", w=76, h=62, body=Color3.fromRGB(220,225,225), roof=Color3.fromRGB(175,65,70)},
+    ["Puskesmas / klinik"] = {category="Fasilitas umum", w=58, h=48, body=Color3.fromRGB(215,225,215), roof=Color3.fromRGB(65,135,100)},
+    ["Kantor"] = {category="Fasilitas umum", w=62, h=54, body=Color3.fromRGB(185,195,205), roof=Color3.fromRGB(70,90,115)},
+    ["Balai desa"] = {category="Fasilitas umum", w=62, h=50, body=Color3.fromRGB(205,190,155), roof=Color3.fromRGB(135,75,60)},
+    ["Kantor polisi"] = {category="Fasilitas umum", w=58, h=48, body=Color3.fromRGB(185,200,215), roof=Color3.fromRGB(45,75,125)},
+    ["Pemadam kebakaran"] = {category="Fasilitas umum", w=62, h=48, body=Color3.fromRGB(205,185,175), roof=Color3.fromRGB(165,55,45)},
+
+    ["Restoran"] = {category="Komersial", w=54, h=46, body=Color3.fromRGB(210,185,150), roof=Color3.fromRGB(155,85,55)},
+    ["Kafe"] = {category="Komersial", w=44, h=42, body=Color3.fromRGB(195,175,150), roof=Color3.fromRGB(105,75,60)},
+    ["Hotel"] = {category="Komersial", w=66, h=72, body=Color3.fromRGB(190,200,210), roof=Color3.fromRGB(65,85,115)},
+    ["Mal"] = {category="Komersial", w=82, h=64, body=Color3.fromRGB(190,205,210), roof=Color3.fromRGB(70,115,145)},
+    ["Bengkel"] = {category="Komersial", w=58, h=44, body=Color3.fromRGB(175,180,180), roof=Color3.fromRGB(95,105,110)},
+    ["SPBU"] = {category="Komersial", w=72, h=54, body=Color3.fromRGB(205,205,190), roof=Color3.fromRGB(55,125,100)},
+
+    ["Gudang"] = {category="Industri", w=74, h=58, body=Color3.fromRGB(165,175,180), roof=Color3.fromRGB(85,100,110)},
+    ["Pabrik"] = {category="Industri", w=86, h=68, body=Color3.fromRGB(160,170,175), roof=Color3.fromRGB(90,100,105)},
+    ["Kawasan industri"] = {category="Industri", w=96, h=76, body=Color3.fromRGB(155,165,170), roof=Color3.fromRGB(75,90,100)},
+
+    ["Tempat ibadah"] = {category="Bangunan khusus", w=62, h=58, body=Color3.fromRGB(220,215,190), roof=Color3.fromRGB(85,125,105)},
+    ["Terminal"] = {category="Bangunan khusus", w=82, h=58, body=Color3.fromRGB(185,195,200), roof=Color3.fromRGB(70,100,125)},
+    ["Stasiun"] = {category="Bangunan khusus", w=76, h=52, body=Color3.fromRGB(195,195,180), roof=Color3.fromRGB(95,90,80)},
+    ["Pelabuhan"] = {category="Bangunan khusus", w=86, h=60, body=Color3.fromRGB(165,185,195), roof=Color3.fromRGB(65,105,125)},
+    ["Menara"] = {category="Bangunan khusus", w=30, h=76, body=Color3.fromRGB(175,185,190), roof=Color3.fromRGB(90,105,115)},
+    ["Gedung olahraga"] = {category="Bangunan khusus", w=82, h=62, body=Color3.fromRGB(190,195,205), roof=Color3.fromRGB(80,105,145)}
+}
+
+local buildingCategories = {
+    "Permukiman", "Pertokoan", "Fasilitas umum",
+    "Komersial", "Industri", "Bangunan khusus"
+}
+local selectedBuildingType = "Rumah kecil"
 
 local old = playerGui:FindFirstChild("CanvasMapsGui")
 if old then old:Destroy() end
@@ -105,6 +168,7 @@ local function stroke(parent, transparency)
     s.Transparency = transparency or 0.45
     s.Thickness = 1
     s.Parent = parent
+    return s
 end
 
 local function label(parent, text, size, pos, fontSize)
@@ -136,25 +200,42 @@ local function button(parent, text, size, pos)
     return b
 end
 
+local function makeLabel(parent, text, size, pos, color, fontSize)
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1
+    t.Text = text
+    t.TextColor3 = color or Color3.new(1, 1, 1)
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = fontSize or 10
+    t.TextScaled = false
+    t.Size = size
+    t.Position = pos
+    t.Parent = parent
+    return t
+end
+
 local main = Instance.new("Frame")
 main.Name = "Editor"
-main.Size = UDim2.fromOffset(820, 520)
-main.Position = UDim2.new(0.5, -410, 0.5, -260)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.Size = UDim2.fromOffset(cfg.editorWidth, cfg.editorHeight)
+main.Position = UDim2.fromScale(0.5, 0.5)
 main.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
-main.BackgroundTransparency = 0.08
+main.BackgroundTransparency = cfg.transparency
+main.Visible = false
 main.Parent = gui
--- Responsive scale: keep the editor compact on mobile/landscape screens.
+
 local mainScale = Instance.new("UIScale")
 mainScale.Name = "ResponsiveScale"
 mainScale.Scale = 0.78
 mainScale.Parent = main
+
 local function updateEditorScale()
     local camera = workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-    -- Compact default, with further reduction on small screens.
-    local fitX = viewport.X / 1050
-    local fitY = viewport.Y / 680
-    mainScale.Scale = math.clamp(math.min(0.82, fitX, fitY), 0.55, 0.82)
+    local fitX = viewport.X / (cfg.editorWidth + 40)
+    local fitY = viewport.Y / (cfg.editorHeight + 40)
+    local autoFit = math.min(0.82, fitX, fitY)
+    mainScale.Scale = math.clamp(autoFit * cfg.scale, 0.45, 1.15)
 end
 updateEditorScale()
 if workspace.CurrentCamera then
@@ -181,22 +262,30 @@ toolbar.Size = UDim2.fromOffset(126, 458)
 toolbar.BackgroundColor3 = Color3.fromRGB(29, 36, 48)
 toolbar.Parent = main
 corner(toolbar, 9)
-
 label(toolbar, "TOOLS", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(9, 7), 11)
-local selectedTool = "Road"
+
+local selectedTool = "Dirt Road"
+local buildingPanel = nil
 local tools = {"Dirt Road", "Paving", "Asphalt", "Building", "Rice Field", "River", "Bridge", "Landmark", "Erase"}
 local toolButtons = {}
 for i, toolName in ipairs(tools) do
-    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 27), UDim2.fromOffset(8, 32 + (i-1)*29))
+    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 27), UDim2.fromOffset(8, 32 + (i - 1) * 29))
     toolButtons[toolName] = b
     b.MouseButton1Click:Connect(function()
+        if toolName == "Building" then
+            if buildingPanel then buildingPanel.Visible = not buildingPanel.Visible end
+            return
+        end
         selectedTool = toolName
+        if buildingPanel then buildingPanel.Visible = false end
         for name, item in pairs(toolButtons) do
-            item.BackgroundColor3 = name == selectedTool and Color3.fromRGB(54, 105, 145) or Color3.fromRGB(48, 59, 76)
+            item.BackgroundColor3 = name == selectedTool
+                and Color3.fromRGB(54, 105, 145)
+                or Color3.fromRGB(48, 59, 76)
         end
     end)
 end
-toolButtons.Road.BackgroundColor3 = Color3.fromRGB(54, 105, 145)
+toolButtons[selectedTool].BackgroundColor3 = Color3.fromRGB(54, 105, 145)
 
 local saveButton = button(toolbar, "SAVE NOW", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 300))
 saveButton.BackgroundColor3 = Color3.fromRGB(45, 105, 78)
@@ -209,59 +298,173 @@ canvas.Name = "MapCanvas"
 canvas.Position = UDim2.fromOffset(146, 52)
 canvas.Size = UDim2.fromOffset(664, 458)
 canvas.BackgroundColor3 = Color3.fromRGB(17, 24, 31)
-canvas.BackgroundTransparency = 0.05
+canvas.BackgroundTransparency = math.clamp(cfg.transparency + 0.05, 0, 0.85)
 canvas.BorderSizePixel = 0
 canvas.ScrollBarThickness = 8
-canvas.CanvasSize = UDim2.fromOffset(1200, 900)
+canvas.CanvasSize = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
 canvas.Parent = main
 corner(canvas, 9)
 
+
+-- Panel katalog bangunan, dibuat di atas area peta dan dapat digulir di layar kecil.
+buildingPanel = Instance.new("Frame")
+buildingPanel.Name = "BuildingCatalogue"
+buildingPanel.Size = UDim2.fromOffset(244, 390)
+buildingPanel.Position = UDim2.new(1, -254, 0, 60)
+buildingPanel.BackgroundColor3 = Color3.fromRGB(25, 32, 43)
+buildingPanel.Visible = false
+buildingPanel.ZIndex = 15
+buildingPanel.Parent = main
+corner(buildingPanel, 10)
+stroke(buildingPanel, 0.2)
+
+local catalogueTitle = label(buildingPanel, "KATALOG BANGUNAN", UDim2.new(1, -42, 0, 28), UDim2.fromOffset(10, 4), 12)
+catalogueTitle.ZIndex = 16
+local catalogueClose = button(buildingPanel, "×", UDim2.fromOffset(28, 25), UDim2.new(1, -34, 0, 5))
+catalogueClose.ZIndex = 16
+catalogueClose.MouseButton1Click:Connect(function()
+    buildingPanel.Visible = false
+end)
+
+local catalogueHint = label(buildingPanel, "Pilih jenis, lalu ketuk lokasi pada peta.", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(9, 31), 9)
+catalogueHint.TextColor3 = Color3.fromRGB(170, 190, 210)
+catalogueHint.ZIndex = 16
+
+local catalogueSearch = Instance.new("TextBox")
+catalogueSearch.Name = "SearchBuilding"
+catalogueSearch.Size = UDim2.new(1, -18, 0, 28)
+catalogueSearch.Position = UDim2.fromOffset(9, 62)
+catalogueSearch.BackgroundColor3 = Color3.fromRGB(15, 21, 29)
+catalogueSearch.TextColor3 = Color3.fromRGB(235, 240, 248)
+catalogueSearch.PlaceholderColor3 = Color3.fromRGB(145, 155, 170)
+catalogueSearch.PlaceholderText = "Cari jenis bangunan..."
+catalogueSearch.Text = ""
+catalogueSearch.ClearTextOnFocus = false
+catalogueSearch.Font = Enum.Font.Gotham
+catalogueSearch.TextSize = 11
+catalogueSearch.Parent = buildingPanel
+catalogueSearch.ZIndex = 16
+corner(catalogueSearch, 6)
+
+local catalogueList = Instance.new("ScrollingFrame")
+catalogueList.Name = "BuildingTypeList"
+catalogueList.Position = UDim2.fromOffset(8, 98)
+catalogueList.Size = UDim2.new(1, -16, 1, -106)
+catalogueList.BackgroundColor3 = Color3.fromRGB(18, 24, 33)
+catalogueList.BorderSizePixel = 0
+catalogueList.ScrollBarThickness = 5
+catalogueList.CanvasSize = UDim2.fromOffset(0, 0)
+catalogueList.Parent = buildingPanel
+catalogueList.ZIndex = 16
+corner(catalogueList, 7)
+
+local catalogueLayout = Instance.new("UIListLayout")
+catalogueLayout.Padding = UDim.new(0, 3)
+catalogueLayout.SortOrder = Enum.SortOrder.LayoutOrder
+catalogueLayout.Parent = catalogueList
+
+local function rebuildBuildingCatalogue(filterText)
+    for _, child in ipairs(catalogueList:GetChildren()) do
+        if child:IsA("GuiObject") and child ~= catalogueLayout then child:Destroy() end
+    end
+    local query = string.lower(filterText or "")
+    local order = 0
+    for _, categoryName in ipairs(buildingCategories) do
+        local matching = {}
+        for subtype, definition in pairs(BUILDING_TYPES) do
+            if definition.category == categoryName and (query == "" or string.find(string.lower(subtype), query, 1, true)) then
+                table.insert(matching, subtype)
+            end
+        end
+        table.sort(matching)
+        if #matching > 0 then
+            order += 1
+            local heading = label(catalogueList, string.upper(categoryName), UDim2.new(1, -8, 0, 23), UDim2.fromOffset(5, 0), 10)
+            heading.TextColor3 = Color3.fromRGB(110, 180, 215)
+            heading.LayoutOrder = order
+            heading.ZIndex = 17
+            for _, subtype in ipairs(matching) do
+                order += 1
+                local itemButton = button(catalogueList, subtype, UDim2.new(1, -8, 0, 27), UDim2.fromOffset(4, 0))
+                itemButton.TextXAlignment = Enum.TextXAlignment.Left
+                itemButton.Text = "  " .. subtype
+                itemButton.TextSize = 10
+                itemButton.LayoutOrder = order
+                itemButton.ZIndex = 17
+                if subtype == selectedBuildingType then
+                    itemButton.BackgroundColor3 = Color3.fromRGB(54, 105, 145)
+                end
+                itemButton.MouseButton1Click:Connect(function()
+                    selectedBuildingType = subtype
+                    selectedTool = "Building"
+                    for name, toolButton in pairs(toolButtons) do
+                        toolButton.BackgroundColor3 = name == "Building"
+                            and Color3.fromRGB(54, 105, 145)
+                            or Color3.fromRGB(48, 59, 76)
+                    end
+                    catalogueHint.Text = "Dipilih: " .. subtype .. " | Ketuk peta untuk menempatkan."
+                    rebuildBuildingCatalogue(catalogueSearch.Text)
+                end)
+            end
+        end
+    end
+    task.defer(function()
+        catalogueList.CanvasSize = UDim2.fromOffset(0, catalogueLayout.AbsoluteContentSize.Y + 8)
+    end)
+end
+
+catalogueSearch:GetPropertyChangedSignal("Text"):Connect(function()
+    rebuildBuildingCatalogue(catalogueSearch.Text)
+end)
+rebuildBuildingCatalogue("")
+
 local grid = Instance.new("Frame")
 grid.Name = "Grid"
-grid.Size = UDim2.fromOffset(1200, 900)
+grid.Size = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
 grid.BackgroundTransparency = 1
 grid.Parent = canvas
 
-for x = 0, 1200, 40 do
-    local line = Instance.new("Frame")
-    line.BorderSizePixel = 0
-    line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
-    line.BackgroundTransparency = 0.68
-    line.Size = UDim2.fromOffset(1, 900)
-    line.Position = UDim2.fromOffset(x, 0)
-    line.Parent = grid
+local function buildGrid()
+    for _, child in ipairs(grid:GetChildren()) do
+        if child.Name == "GridLine" or child.Name == "SettingsGridLine" then
+            child:Destroy()
+        end
+    end
+    for x = 0, cfg.canvasWidth, 40 do
+        local line = Instance.new("Frame")
+        line.Name = "GridLine"
+        line.BorderSizePixel = 0
+        line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
+        line.BackgroundTransparency = 0.68
+        line.Size = UDim2.fromOffset(1, cfg.canvasHeight)
+        line.Position = UDim2.fromOffset(x, 0)
+        line.Parent = grid
+    end
+    for y = 0, cfg.canvasHeight, 40 do
+        local line = Instance.new("Frame")
+        line.Name = "GridLine"
+        line.BorderSizePixel = 0
+        line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
+        line.BackgroundTransparency = 0.68
+        line.Size = UDim2.fromOffset(cfg.canvasWidth, 1)
+        line.Position = UDim2.fromOffset(0, y)
+        line.Parent = grid
+    end
+    grid.Size = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
+    canvas.CanvasSize = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
 end
-for y = 0, 900, 40 do
-    local line = Instance.new("Frame")
-    line.BorderSizePixel = 0
-    line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
-    line.BackgroundTransparency = 0.68
-    line.Size = UDim2.fromOffset(1200, 1)
-    line.Position = UDim2.fromOffset(0, y)
-    line.Parent = grid
-end
+buildGrid()
 
 local status = label(main, "Auto Save: data objek + ID + alamat", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(148, 510), 10)
 status.TextColor3 = Color3.fromRGB(165, 190, 175)
 
-local function makeLabel(parent, text, size, pos, color, fontSize)
-    local t = Instance.new("TextLabel")
-    t.BackgroundTransparency = 1
-    t.Text = text
-    t.TextColor3 = color or Color3.new(1,1,1)
-    t.Font = Enum.Font.GothamBold
-    t.TextSize = fontSize or 10
-    t.TextScaled = false
-    t.Size = size
-    t.Position = pos
-    t.Parent = parent
-    return t
-end
-
 local rendered = {}
 local function renderObjects()
-    for _, item in ipairs(rendered) do if item and item.Parent then item:Destroy() end end
+    for _, item in ipairs(rendered) do
+        if item and item.Parent then item:Destroy() end
+    end
     table.clear(rendered)
+
     for _, obj in ipairs(mapData.objects) do
         if type(obj) == "table" and type(obj.x) == "number" and type(obj.y) == "number" then
             local kind = obj.kind or "Landmark"
@@ -274,49 +477,69 @@ local function renderObjects()
             holder.Rotation = obj.rotation or 0
             holder.Parent = grid
             table.insert(rendered, holder)
+
             local function part(name, pos, size, color, transparency)
                 local f = Instance.new("Frame")
-                f.Name = name; f.BorderSizePixel = 0; f.Position = pos; f.Size = size
-                f.BackgroundColor3 = color; f.BackgroundTransparency = transparency or 0
-                f.Parent = holder; return f
+                f.Name = name
+                f.BorderSizePixel = 0
+                f.Position = pos
+                f.Size = size
+                f.BackgroundColor3 = color
+                f.BackgroundTransparency = transparency or 0
+                f.Parent = holder
+                return f
             end
+
             if kind == "Dirt Road" then
-                part("DirtSurface", UDim2.fromScale(0,0.22), UDim2.fromScale(1,0.56), Color3.fromRGB(151,111,69))
-                part("DirtEdgeTop", UDim2.fromScale(0,0.12), UDim2.fromScale(1,0.10), Color3.fromRGB(190,153,105))
-                part("DirtEdgeBottom", UDim2.fromScale(0,0.78), UDim2.fromScale(1,0.10), Color3.fromRGB(190,153,105))
+                part("DirtSurface", UDim2.fromScale(0, 0.22), UDim2.fromScale(1, 0.56), Color3.fromRGB(151, 111, 69))
+                part("DirtEdgeTop", UDim2.fromScale(0, 0.12), UDim2.fromScale(1, 0.10), Color3.fromRGB(190, 153, 105))
+                part("DirtEdgeBottom", UDim2.fromScale(0, 0.78), UDim2.fromScale(1, 0.10), Color3.fromRGB(190, 153, 105))
             elseif kind == "Paving" then
-                part("PavingBase", UDim2.fromScale(0,0.12), UDim2.fromScale(1,0.76), Color3.fromRGB(133,139,143))
-                for x=0,3 do part("PaverJoint", UDim2.new(x/4,0,0.12,0), UDim2.new(0,1,0,holder.AbsoluteSize.Y*0.76), Color3.fromRGB(85,92,98), 0.15) end
+                part("PavingBase", UDim2.fromScale(0, 0.12), UDim2.fromScale(1, 0.76), Color3.fromRGB(133, 139, 143))
+                for x = 0, 3 do
+                    part("PaverJoint", UDim2.new(x / 4, 0, 0.12, 0), UDim2.new(0, 1, 0, (obj.h or 24) * 0.76), Color3.fromRGB(85, 92, 98), 0.15)
+                end
             elseif kind == "Asphalt" then
-                part("AsphaltBase", UDim2.fromScale(0,0.08), UDim2.fromScale(1,0.84), Color3.fromRGB(48,55,63))
-                part("LaneMark", UDim2.fromScale(0.08,0.48), UDim2.fromScale(0.84,0.06), Color3.fromRGB(238,215,120))
+                part("AsphaltBase", UDim2.fromScale(0, 0.08), UDim2.fromScale(1, 0.84), Color3.fromRGB(48, 55, 63))
+                part("LaneMark", UDim2.fromScale(0.08, 0.48), UDim2.fromScale(0.84, 0.06), Color3.fromRGB(238, 215, 120))
             elseif kind == "Building" then
-                part("BuildingBody", UDim2.fromScale(0.12,0.25), UDim2.fromScale(0.76,0.68), Color3.fromRGB(190,174,143))
-                local roof = part("Roof", UDim2.fromScale(0.04,0.02), UDim2.fromScale(0.92,0.38), Color3.fromRGB(139,65,58))
-                roof.Rotation = 0
-                part("Door", UDim2.fromScale(0.42,0.62), UDim2.fromScale(0.17,0.31), Color3.fromRGB(74,51,38))
-                part("Window", UDim2.fromScale(0.20,0.43), UDim2.fromScale(0.17,0.16), Color3.fromRGB(112,184,205))
-                part("Window2", UDim2.fromScale(0.64,0.43), UDim2.fromScale(0.17,0.16), Color3.fromRGB(112,184,205))
+                local buildingInfo = BUILDING_TYPES[obj.subtype or ""] or {
+                    body = Color3.fromRGB(190, 174, 143),
+                    roof = Color3.fromRGB(139, 65, 58)
+                }
+                part("BuildingBody", UDim2.fromScale(0.12, 0.25), UDim2.fromScale(0.76, 0.68), buildingInfo.body)
+                part("Roof", UDim2.fromScale(0.04, 0.02), UDim2.fromScale(0.92, 0.38), buildingInfo.roof)
+                part("Door", UDim2.fromScale(0.42, 0.62), UDim2.fromScale(0.17, 0.31), Color3.fromRGB(74, 51, 38))
+                part("Window", UDim2.fromScale(0.20, 0.43), UDim2.fromScale(0.17, 0.16), Color3.fromRGB(112, 184, 205))
+                part("Window2", UDim2.fromScale(0.64, 0.43), UDim2.fromScale(0.17, 0.16), Color3.fromRGB(112, 184, 205))
+                if obj.subtype and obj.subtype ~= "" then
+                    makeLabel(holder, tostring(obj.subtype), UDim2.new(1, 44, 0, 14), UDim2.new(0, 0, 1, 0), Color3.fromRGB(245, 245, 235), 8)
+                end
             elseif kind == "Rice Field" then
-                local base = part("Field", UDim2.fromScale(0,0), UDim2.fromScale(1,1), Color3.fromRGB(91,143,77))
+                local base = part("Field", UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), Color3.fromRGB(91, 143, 77))
                 corner(base, 4)
-                for x=1,3 do part("PaddyRow", UDim2.new(x/4,0,0.08,0), UDim2.new(0,2,0.84,0), Color3.fromRGB(177,190,105)) end
-                part("WaterChannel", UDim2.fromScale(0,0.82), UDim2.fromScale(1,0.12), Color3.fromRGB(91,166,184))
+                for x = 1, 3 do
+                    part("PaddyRow", UDim2.new(x / 4, 0, 0.08, 0), UDim2.new(0, 2, 0.84, 0), Color3.fromRGB(177, 190, 105))
+                end
+                part("WaterChannel", UDim2.fromScale(0, 0.82), UDim2.fromScale(1, 0.12), Color3.fromRGB(91, 166, 184))
             elseif kind == "River" then
-                part("RiverWater", UDim2.fromScale(0,0.08), UDim2.fromScale(1,0.84), Color3.fromRGB(48,139,190))
-                part("RiverShimmer", UDim2.fromScale(0.08,0.25), UDim2.fromScale(0.72,0.07), Color3.fromRGB(160,220,235), 0.15)
+                part("RiverWater", UDim2.fromScale(0, 0.08), UDim2.fromScale(1, 0.84), Color3.fromRGB(48, 139, 190))
+                part("RiverShimmer", UDim2.fromScale(0.08, 0.25), UDim2.fromScale(0.72, 0.07), Color3.fromRGB(160, 220, 235), 0.15)
             elseif kind == "Bridge" then
-                part("BridgeDeck", UDim2.fromScale(0,0.18), UDim2.fromScale(1,0.64), Color3.fromRGB(166,157,139))
-                part("BridgeRailTop", UDim2.fromScale(0,0.05), UDim2.fromScale(1,0.10), Color3.fromRGB(75,83,91))
-                part("BridgeRailBottom", UDim2.fromScale(0,0.85), UDim2.fromScale(1,0.10), Color3.fromRGB(75,83,91))
-                for x=0,4 do part("DeckLine", UDim2.new(x/5,0,0.20,0), UDim2.new(0,1,0,holder.AbsoluteSize.Y*0.60), Color3.fromRGB(115,108,98), 0.25) end
+                part("BridgeDeck", UDim2.fromScale(0, 0.18), UDim2.fromScale(1, 0.64), Color3.fromRGB(166, 157, 139))
+                part("BridgeRailTop", UDim2.fromScale(0, 0.05), UDim2.fromScale(1, 0.10), Color3.fromRGB(75, 83, 91))
+                part("BridgeRailBottom", UDim2.fromScale(0, 0.85), UDim2.fromScale(1, 0.10), Color3.fromRGB(75, 83, 91))
+                for x = 0, 4 do
+                    part("DeckLine", UDim2.new(x / 5, 0, 0.20, 0), UDim2.new(0, 1, 0, (obj.h or 34) * 0.60), Color3.fromRGB(115, 108, 98), 0.25)
+                end
             else
-                local marker = part("LandmarkMarker", UDim2.fromScale(0.12,0.12), UDim2.fromScale(0.76,0.76), Color3.fromRGB(232,177,67))
+                local marker = part("LandmarkMarker", UDim2.fromScale(0.12, 0.12), UDim2.fromScale(0.76, 0.76), Color3.fromRGB(232, 177, 67))
                 corner(marker, 20)
-                makeLabel(holder, "★", UDim2.fromScale(1,1), UDim2.fromScale(0,0), Color3.fromRGB(60,45,20), 15)
+                makeLabel(holder, "★", UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), Color3.fromRGB(60, 45, 20), 15)
             end
+
             if obj.name and obj.name ~= "" then
-                makeLabel(holder, tostring(obj.name), UDim2.new(1,30,0,14), UDim2.new(0,0,1,0), Color3.fromRGB(245,245,235), 9)
+                makeLabel(holder, tostring(obj.name), UDim2.new(1, 30, 0, 14), UDim2.new(0, 0, 1, 0), Color3.fromRGB(245, 245, 235), 9)
             end
         end
     end
@@ -340,30 +563,51 @@ local function queueAutosave()
     end)
 end
 
-local drawing = false
-local lastPoint = nil
 local function addObject(x, y)
-    x = math.clamp(math.floor(x), 0, (cfg and cfg.canvasWidth or 1200) - 50)
-    y = math.clamp(math.floor(y), 0, (cfg and cfg.canvasHeight or 900) - 50)
+    x = math.clamp(math.floor(x), 0, math.max(0, cfg.canvasWidth - 50))
+    y = math.clamp(math.floor(y), 0, math.max(0, cfg.canvasHeight - 50))
+
     if selectedTool == "Erase" then
         for i = #mapData.objects, 1, -1 do
             local o = mapData.objects[i]
             if math.abs((o.x or 0) - x) < 45 and math.abs((o.y or 0) - y) < 45 then
-                table.remove(mapData.objects, i); break
+                table.remove(mapData.objects, i)
+                break
             end
         end
     else
         local dims = {
-            ["Dirt Road"]={w=58,h=22}, ["Paving"]={w=58,h=24}, ["Asphalt"]={w=64,h=28},
-            Building={w=48,h=44}, ["Rice Field"]={w=76,h=58}, River={w=80,h=24},
-            Bridge={w=64,h=34}, Landmark={w=24,h=24}
+            ["Dirt Road"] = {w = 58, h = 22},
+            ["Paving"] = {w = 58, h = 24},
+            ["Asphalt"] = {w = 64, h = 28},
+            Building = BUILDING_TYPES[selectedBuildingType] or {w = 48, h = 44},
+            ["Rice Field"] = {w = 76, h = 58},
+            River = {w = 80, h = 24},
+            Bridge = {w = 64, h = 34},
+            Landmark = {w = 24, h = 24}
         }
-        local d = dims[selectedTool] or {w=32,h=24}
+        local d = dims[selectedTool] or {w = 32, h = 24}
         local id = "CM-" .. string.format("%06d", tonumber(mapData.nextObjectId) or 1)
         mapData.nextObjectId = (tonumber(mapData.nextObjectId) or 1) + 1
-        local obj = {id=id, kind=selectedTool, x=x, y=y, w=d.w, h=d.h, rotation=0,
-            name=selectedTool .. " " .. id, address="COR / " .. id,
-            mapPosition={x=x,y=y}, entrance={x=x+d.w/2,y=y+d.h}}
+        local isBuilding = selectedTool == "Building"
+        local buildingInfo = isBuilding and BUILDING_TYPES[selectedBuildingType] or nil
+        local objectName = isBuilding and selectedBuildingType or selectedTool
+        local obj = {
+            id = id,
+            kind = selectedTool,
+            category = buildingInfo and buildingInfo.category or selectedTool,
+            subtype = isBuilding and selectedBuildingType or nil,
+            x = x,
+            y = y,
+            w = d.w,
+            h = d.h,
+            rotation = 0,
+            name = objectName .. " " .. id,
+            address = "COR / " .. id,
+            mapPosition = {x = x, y = y},
+            entrance = {x = x + d.w / 2, y = y + d.h},
+            footprint = {width = d.w, height = d.h}
+        }
         table.insert(mapData.objects, obj)
     end
     renderObjects()
@@ -380,26 +624,35 @@ canvas.InputBegan:Connect(function(input)
 end)
 
 saveButton.MouseButton1Click:Connect(function()
-    local ok, message = saveData()
+    local _, message = saveData()
     status.Text = message
 end)
 
 loadButton.MouseButton1Click:Connect(function()
     local ok, message = loadData()
-    if ok then renderObjects() end
+    if ok then
+        mapData.objects = mapData.objects or {}
+        mapData.roadNodes = mapData.roadNodes or {}
+        mapData.roadEdges = mapData.roadEdges or {}
+        mapData.version = 9
+        renderObjects()
+    end
     status.Text = message
 end)
 
 local function showTextPopup(titleText, initialText, onSubmit)
     local popup = Instance.new("Frame")
+    popup.AnchorPoint = Vector2.new(0.5, 0.5)
     popup.Size = UDim2.fromOffset(500, 330)
-    popup.Position = UDim2.new(0.5, -250, 0.5, -165)
+    popup.Position = UDim2.fromScale(0.5, 0.5)
     popup.BackgroundColor3 = Color3.fromRGB(25, 31, 42)
     popup.Parent = gui
     popup.ZIndex = 20
     corner(popup, 10)
+
     local title = label(popup, titleText, UDim2.new(1, -50, 0, 30), UDim2.fromOffset(12, 4), 13)
     title.ZIndex = 21
+
     local box = Instance.new("TextBox")
     box.ClearTextOnFocus = false
     box.MultiLine = true
@@ -415,6 +668,7 @@ local function showTextPopup(titleText, initialText, onSubmit)
     box.Font = Enum.Font.Code
     box.Parent = popup
     box.ZIndex = 21
+
     local submit = button(popup, "APPLY", UDim2.fromOffset(90, 30), UDim2.new(1, -190, 1, -40))
     submit.ZIndex = 21
     local cancel = button(popup, "CLOSE", UDim2.fromOffset(90, 30), UDim2.new(1, -95, 1, -40))
@@ -440,6 +694,18 @@ importButton.MouseButton1Click:Connect(function()
         local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
         if ok and type(decoded) == "table" and type(decoded.objects) == "table" then
             mapData = decoded
+            mapData.objects = mapData.objects or {}
+            mapData.roadNodes = mapData.roadNodes or {}
+            mapData.roadEdges = mapData.roadEdges or {}
+            mapData.settings = mapData.settings or {}
+            cfg = mapData.settings
+            cfg.editorWidth = tonumber(cfg.editorWidth) or 820
+            cfg.editorHeight = tonumber(cfg.editorHeight) or 520
+            cfg.canvasWidth = tonumber(cfg.canvasWidth) or 1200
+            cfg.canvasHeight = tonumber(cfg.canvasHeight) or 900
+            cfg.transparency = tonumber(cfg.transparency) or 0.08
+            cfg.scale = tonumber(cfg.scale) or 1
+            mapData.version = 9
             renderObjects()
             queueAutosave()
             status.Text = "JSON berhasil diimpor"
@@ -449,12 +715,12 @@ importButton.MouseButton1Click:Connect(function()
     end)
 end)
 
-
 -- SETTINGS PAGE
 local settingsPanel = Instance.new("Frame")
 settingsPanel.Name = "SettingsPage"
 settingsPanel.Size = UDim2.fromOffset(330, 365)
-settingsPanel.Position = UDim2.new(0.5, -165, 0.5, -182)
+settingsPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+settingsPanel.Position = UDim2.fromScale(0.5, 0.5)
 settingsPanel.BackgroundColor3 = Color3.fromRGB(25, 32, 43)
 settingsPanel.Visible = false
 settingsPanel.ZIndex = 30
@@ -470,50 +736,17 @@ settingsClose.MouseButton1Click:Connect(function()
     settingsPanel.Visible = false
 end)
 
-mapData.settings = mapData.settings or {}
-local cfg = mapData.settings
-cfg.editorWidth = tonumber(cfg.editorWidth) or 820
-cfg.editorHeight = tonumber(cfg.editorHeight) or 520
-cfg.canvasWidth = tonumber(cfg.canvasWidth) or 1200
-cfg.canvasHeight = tonumber(cfg.canvasHeight) or 900
-cfg.transparency = tonumber(cfg.transparency) or 0.08
-cfg.scale = tonumber(cfg.scale) or 1
-
 local settingsRows = {
-    {key="editorWidth", title="Lebar jendela", min=560, max=1100, step=40, unit=" px"},
-    {key="editorHeight", title="Tinggi jendela", min=380, max=760, step=30, unit=" px"},
-    {key="canvasWidth", title="Lebar area peta", min=600, max=2400, step=100, unit=" px"},
-    {key="canvasHeight", title="Panjang area peta", min=500, max=2000, step=100, unit=" px"},
-    {key="transparency", title="Transparansi", min=0, max=0.7, step=0.05, unit=""},
-    {key="scale", title="Skala UI", min=0.6, max=1.3, step=0.05, unit="x"}
+    {key = "editorWidth", title = "Lebar jendela", min = 560, max = 1100, step = 40, unit = " px"},
+    {key = "editorHeight", title = "Tinggi jendela", min = 380, max = 760, step = 30, unit = " px"},
+    {key = "canvasWidth", title = "Lebar area peta", min = 600, max = 2400, step = 100, unit = " px"},
+    {key = "canvasHeight", title = "Panjang area peta", min = 500, max = 2000, step = 100, unit = " px"},
+    {key = "transparency", title = "Transparansi", min = 0, max = 0.7, step = 0.05, unit = ""},
+    {key = "scale", title = "Skala UI", min = 0.6, max = 1.3, step = 0.05, unit = "x"}
 }
 
 local function rebuildGrid()
-    for _, child in ipairs(grid:GetChildren()) do
-        if child.Name == "SettingsGridLine" then child:Destroy() end
-    end
-    for x = 0, cfg.canvasWidth, 40 do
-        local line = Instance.new("Frame")
-        line.Name = "SettingsGridLine"
-        line.BorderSizePixel = 0
-        line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
-        line.BackgroundTransparency = 0.68
-        line.Size = UDim2.fromOffset(1, cfg.canvasHeight)
-        line.Position = UDim2.fromOffset(x, 0)
-        line.Parent = grid
-    end
-    for y = 0, cfg.canvasHeight, 40 do
-        local line = Instance.new("Frame")
-        line.Name = "SettingsGridLine"
-        line.BorderSizePixel = 0
-        line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
-        line.BackgroundTransparency = 0.68
-        line.Size = UDim2.fromOffset(cfg.canvasWidth, 1)
-        line.Position = UDim2.fromOffset(0, y)
-        line.Parent = grid
-    end
-    canvas.CanvasSize = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
-    grid.Size = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
+    buildGrid()
 end
 
 local function applySettings()
@@ -522,7 +755,7 @@ local function applySettings()
     canvas.BackgroundTransparency = math.clamp(cfg.transparency + 0.05, 0, 0.85)
     local camera = workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-    local autoFit = math.min(0.82, viewport.X / 1050, viewport.Y / 680)
+    local autoFit = math.min(0.82, viewport.X / (cfg.editorWidth + 40), viewport.Y / (cfg.editorHeight + 40))
     mainScale.Scale = math.clamp(autoFit * cfg.scale, 0.45, 1.15)
     rebuildGrid()
     queueAutosave()
@@ -567,9 +800,7 @@ resetSettings.MouseButton1Click:Connect(function()
     cfg.canvasWidth, cfg.canvasHeight = 1200, 900
     cfg.transparency, cfg.scale = 0.08, 1
     for i, row in ipairs(settingsRows) do
-        local valueLabel = settingsPanel:GetChildren()
-        -- Refresh the displayed values by locating the row's value label.
-        for _, obj in ipairs(valueLabel) do
+        for _, obj in ipairs(settingsPanel:GetChildren()) do
             if obj:IsA("TextLabel") and obj.Position.Y.Offset == 42 + (i - 1) * 49
                 and obj.Position.X.Offset == 145 then
                 if row.key == "transparency" then
@@ -587,7 +818,7 @@ settingsButton.MouseButton1Click:Connect(function()
     settingsPanel.Visible = not settingsPanel.Visible
 end)
 
--- Draggable editor window.
+-- Drag editor: AnchorPoint tengah dipertahankan, posisi digeser dari titik tengah.
 local dragging, dragStart, startPos = false, nil, nil
 header.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -606,7 +837,7 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
--- Floating bubble remains on screen while the editor is minimized.
+-- Floating bubble remains available while the editor is minimized.
 local bubble = Instance.new("TextButton")
 bubble.Name = "CanvasMapsBubble"
 bubble.Size = UDim2.fromOffset(48, 48)
@@ -647,15 +878,12 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-
--- Compact startup panel shown immediately after executing the script.
--- The full editor stays hidden until the user chooses to open it.
-main.Visible = false
-
+-- Launcher: 200x200 tepat di tengah layar.
 local launcher = Instance.new("Frame")
 launcher.Name = "CanvasMapsLauncher"
+launcher.AnchorPoint = Vector2.new(0.5, 0.5)
 launcher.Size = UDim2.fromOffset(200, 200)
-launcher.Position = UDim2.new(0, 18, 0.25, 0)
+launcher.Position = UDim2.fromScale(0.5, 0.5)
 launcher.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
 launcher.BackgroundTransparency = 0.06
 launcher.Parent = gui
@@ -672,7 +900,7 @@ label(launchHeader, "CANVAS MAPS", UDim2.new(1, -12, 1, 0), UDim2.fromOffset(10,
 local launchInfo = label(launcher, "COR WORLD MAP", UDim2.new(1, -20, 0, 22), UDim2.fromOffset(10, 48), 11)
 launchInfo.TextColor3 = Color3.fromRGB(170, 190, 210)
 
-local openEditorButton = button(launcher, "BUKA EDITOR", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 78))
+local openEditorButton = button(launcher, "MULAI", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 78))
 openEditorButton.BackgroundColor3 = Color3.fromRGB(45, 105, 145)
 local openSettingsButton = button(launcher, "PENGATURAN", UDim2.new(1, -20, 0, 32), UDim2.fromOffset(10, 120))
 local launcherMinimizeButton = button(launcher, "SEMBUNYIKAN", UDim2.new(1, -20, 0, 28), UDim2.fromOffset(10, 158))
@@ -691,7 +919,7 @@ launcherMinimizeButton.MouseButton1Click:Connect(function()
     bubble.Visible = true
 end)
 
--- Drag the compact launcher around the screen.
+-- Drag launcher dari header.
 local launchDragging, launchStart, launchOrigin = false, nil, nil
 launchHeader.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -712,12 +940,13 @@ end)
 
 minimize.MouseButton1Click:Connect(function()
     main.Visible = false
+    settingsPanel.Visible = false
     bubble.Visible = true
 end)
 close.MouseButton1Click:Connect(function()
-    -- Save before closing; the bubble can reopen the editor.
     saveData()
     main.Visible = false
+    settingsPanel.Visible = false
     bubble.Visible = true
 end)
 
@@ -726,3 +955,6 @@ if FILE_API then
 else
     status.Text = "File API tidak tersedia: gunakan Export JSON agar data tidak hilang"
 end
+
+-- Recalculate fit after settings and after viewport changes.
+applySettings()
