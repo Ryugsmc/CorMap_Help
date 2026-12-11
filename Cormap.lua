@@ -1,185 +1,577 @@
---[[
-CANVAS MAPS v0.2
-Manual world-map editor for COR.
-Run as a client-side LocalScript in an environment where LocalPlayer is available.
-This tool only draws a map overlay. It does not scan COR or change gameplay.
-
-Tools: Select/Pan, Road, Path, Building, Area, Landmark, Eraser
-Features: draggable floating bubble, layers, zoom, pan, JSON export/import.
-]]
-
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
-
 local player = Players.LocalPlayer
-if not player then
-    warn("[Canvas Maps] LocalPlayer unavailable. Run this as a client script.")
-    return
+local playerGui = player:WaitForChild("PlayerGui")
+
+local DATA_FOLDER = "CanvasMaps"
+local DATA_FILE = DATA_FOLDER .. "/COR_Map.json"
+local FILE_API = type(writefile) == "function"
+    and type(readfile) == "function"
+    and type(isfile) == "function"
+
+local function ensureFolder()
+    if type(makefolder) == "function" and type(isfolder) == "function" then
+        if not isfolder(DATA_FOLDER) then
+            pcall(makefolder, DATA_FOLDER)
+        end
+    end
 end
 
-local playerGui = player:WaitForChild("PlayerGui")
-local old = playerGui:FindFirstChild("CanvasMaps")
-if old then old:Destroy() end
-
-local C = {
-    bg = Color3.fromRGB(9, 15, 22),
-    panel = Color3.fromRGB(16, 25, 35),
-    panel2 = Color3.fromRGB(23, 35, 48),
-    line = Color3.fromRGB(43, 59, 74),
-    text = Color3.fromRGB(231, 239, 246),
-    muted = Color3.fromRGB(143, 161, 178),
-    accent = Color3.fromRGB(94, 213, 190),
-    road = Color3.fromRGB(224, 188, 119),
-    path = Color3.fromRGB(119, 169, 235),
-    building = Color3.fromRGB(115, 142, 163),
-    area = Color3.fromRGB(63, 119, 104),
-    landmark = Color3.fromRGB(245, 126, 126),
-    white = Color3.fromRGB(245, 248, 250),
+local mapData = {
+    version = 5,
+    title = "COR World Map",
+    objects = {},
+    view = { zoom = 1 }
 }
 
+local function saveData()
+    if not FILE_API then return false, "File API tidak tersedia" end
+    ensureFolder()
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(mapData)
+    end)
+    if not ok then return false, "Gagal membuat JSON" end
+    local written = pcall(writefile, DATA_FILE, encoded)
+    return written, written and "Tersimpan: " .. DATA_FILE or "Gagal menulis file"
+end
+
+local function loadData()
+    if not FILE_API then return false, "File API tidak tersedia" end
+    local exists = false
+    local okCheck, result = pcall(isfile, DATA_FILE)
+    if okCheck then exists = result end
+    if not exists then return false, "Belum ada file peta tersimpan" end
+    local okRead, raw = pcall(readfile, DATA_FILE)
+    if not okRead then return false, "Gagal membaca file peta" end
+    local okDecode, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDecode or type(decoded) ~= "table" or type(decoded.objects) ~= "table" then
+        return false, "File peta tidak valid"
+    end
+    mapData = decoded
+    return true, "Peta berhasil dimuat"
+end
+
+-- Load previous map before building the interface.
+loadData()
+
+local old = playerGui:FindFirstChild("CanvasMapsGui")
+if old then old:Destroy() end
+
 local gui = Instance.new("ScreenGui")
-gui.Name = "CanvasMaps"
+gui.Name = "CanvasMapsGui"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
-gui.DisplayOrder = 900
+gui.DisplayOrder = 999
 gui.Parent = playerGui
 
-local function make(class, props, parent)
-    local obj = Instance.new(class)
-    for k, v in pairs(props or {}) do obj[k] = v end
-    obj.Parent = parent
-    return obj
+local function corner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 8)
+    c.Parent = parent
+    return c
 end
 
-local function round(obj, radius)
-    make("UICorner", {CornerRadius = UDim.new(0, radius or 8)}, obj)
+local function stroke(parent, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = Color3.fromRGB(100, 115, 135)
+    s.Transparency = transparency or 0.45
+    s.Thickness = 1
+    s.Parent = parent
 end
 
-local function outline(obj, color)
-    make("UIStroke", {Color = color or C.line, Thickness = 1}, obj)
+local function label(parent, text, size, pos, fontSize)
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1
+    t.Text = text
+    t.TextColor3 = Color3.fromRGB(235, 240, 248)
+    t.Font = Enum.Font.Gotham
+    t.TextSize = fontSize or 13
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Size = size
+    t.Position = pos
+    t.Parent = parent
+    return t
 end
 
-local function text(parent, value, size, color, font)
-    return make("TextLabel", {
-        BackgroundTransparency = 1,
-        Text = value,
-        TextColor3 = color or C.text,
-        TextSize = size or 12,
-        Font = font or Enum.Font.Gotham,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center,
-    }, parent)
-end
-
-local function btn(parent, value, width, height)
-    local b = make("TextButton", {
-        Size = UDim2.fromOffset(width or 100, height or 32),
-        BackgroundColor3 = C.panel2,
-        Text = value,
-        TextColor3 = C.text,
-        TextSize = 11,
-        Font = Enum.Font.GothamMedium,
-        AutoButtonColor = true,
-        BorderSizePixel = 0,
-    }, parent)
-    round(b, 7)
-    outline(b)
+local function button(parent, text, size, pos)
+    local b = Instance.new("TextButton")
+    b.Size = size
+    b.Position = pos
+    b.BackgroundColor3 = Color3.fromRGB(48, 59, 76)
+    b.TextColor3 = Color3.fromRGB(240, 244, 250)
+    b.Text = text
+    b.Font = Enum.Font.GothamMedium
+    b.TextSize = 12
+    b.AutoButtonColor = true
+    b.Parent = parent
+    corner(b, 7)
     return b
 end
 
-local main = make("Frame", {
-    Name = "Main",
-    Size = UDim2.fromOffset(930, 570),
-    Position = UDim2.new(0.5, -465, 0.5, -285),
-    BackgroundColor3 = C.bg,
-    BorderSizePixel = 0,
-    ClipsDescendants = true,
-}, gui)
-round(main, 12)
-outline(main, C.line)
+local main = Instance.new("Frame")
+main.Name = "Editor"
+main.Size = UDim2.fromOffset(820, 520)
+main.Position = UDim2.new(0.5, -410, 0.5, -260)
+main.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+main.BackgroundTransparency = 0.08
+main.Parent = gui
+-- Responsive scale: keep the editor compact on mobile/landscape screens.
+local mainScale = Instance.new("UIScale")
+mainScale.Name = "ResponsiveScale"
+mainScale.Scale = 0.78
+mainScale.Parent = main
+local function updateEditorScale()
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+    -- Compact default, with further reduction on small screens.
+    local fitX = viewport.X / 1050
+    local fitY = viewport.Y / 680
+    mainScale.Scale = math.clamp(math.min(0.82, fitX, fitY), 0.55, 0.82)
+end
+updateEditorScale()
+if workspace.CurrentCamera then
+    workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateEditorScale)
+end
+corner(main, 12)
+stroke(main, 0.2)
 
-local header = make("Frame", {
-    Size = UDim2.new(1, 0, 0, 48),
-    BackgroundColor3 = C.panel,
-    BorderSizePixel = 0,
-}, main)
-text(header, "CANVAS MAPS", 14, C.accent, Enum.Font.GothamBold).Position = UDim2.fromOffset(16, 5)
-text(header, "COR WORLD MAP EDITOR  /  v0.2", 9, C.muted).Position = UDim2.fromOffset(17, 25)
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 42)
+header.BackgroundColor3 = Color3.fromRGB(31, 39, 52)
+header.Parent = main
+corner(header, 12)
+label(header, "CANVAS MAPS  /  COR WORLD EDITOR", UDim2.new(1, -150, 1, 0), UDim2.fromOffset(14, 0), 14)
 
-local minimize = btn(header, "—", 32, 30)
-minimize.Position = UDim2.new(1, -78, 0, 9)
-local close = btn(header, "×", 32, 30)
-close.Position = UDim2.new(1, -40, 0, 9)
-close.TextSize = 17
+local minimize = button(header, "_", UDim2.fromOffset(34, 28), UDim2.new(1, -82, 0, 7))
+local close = button(header, "×", UDim2.fromOffset(34, 28), UDim2.new(1, -42, 0, 7))
+local settingsButton = button(header, "SET", UDim2.fromOffset(42, 28), UDim2.new(1, -132, 0, 7))
+close.BackgroundColor3 = Color3.fromRGB(120, 54, 58)
 
--- Drag window by header.
-do
-    local dragging, startInput, startPos
-    header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            startInput = input.Position
-            startPos = main.Position
+local toolbar = Instance.new("Frame")
+toolbar.Position = UDim2.fromOffset(10, 52)
+toolbar.Size = UDim2.fromOffset(126, 458)
+toolbar.BackgroundColor3 = Color3.fromRGB(29, 36, 48)
+toolbar.Parent = main
+corner(toolbar, 9)
+
+label(toolbar, "TOOLS", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(9, 7), 11)
+local selectedTool = "Road"
+local tools = {"Road", "Path", "Building", "Area", "Landmark", "Erase"}
+local toolButtons = {}
+for i, toolName in ipairs(tools) do
+    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 34), UDim2.fromOffset(8, 34 + (i-1)*40))
+    toolButtons[toolName] = b
+    b.MouseButton1Click:Connect(function()
+        selectedTool = toolName
+        for name, item in pairs(toolButtons) do
+            item.BackgroundColor3 = name == selectedTool and Color3.fromRGB(54, 105, 145) or Color3.fromRGB(48, 59, 76)
         end
     end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - startInput
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+end
+toolButtons.Road.BackgroundColor3 = Color3.fromRGB(54, 105, 145)
+
+local saveButton = button(toolbar, "SAVE NOW", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 290))
+saveButton.BackgroundColor3 = Color3.fromRGB(45, 105, 78)
+local loadButton = button(toolbar, "LOAD FILE", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 328))
+local exportButton = button(toolbar, "EXPORT JSON", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 366))
+local importButton = button(toolbar, "IMPORT JSON", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 404))
+
+local canvas = Instance.new("ScrollingFrame")
+canvas.Name = "MapCanvas"
+canvas.Position = UDim2.fromOffset(146, 52)
+canvas.Size = UDim2.fromOffset(664, 458)
+canvas.BackgroundColor3 = Color3.fromRGB(17, 24, 31)
+canvas.BackgroundTransparency = 0.05
+canvas.BorderSizePixel = 0
+canvas.ScrollBarThickness = 8
+canvas.CanvasSize = UDim2.fromOffset(1200, 900)
+canvas.Parent = main
+corner(canvas, 9)
+
+local grid = Instance.new("Frame")
+grid.Name = "Grid"
+grid.Size = UDim2.fromOffset(1200, 900)
+grid.BackgroundTransparency = 1
+grid.Parent = canvas
+
+for x = 0, 1200, 40 do
+    local line = Instance.new("Frame")
+    line.BorderSizePixel = 0
+    line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
+    line.BackgroundTransparency = 0.68
+    line.Size = UDim2.fromOffset(1, 900)
+    line.Position = UDim2.fromOffset(x, 0)
+    line.Parent = grid
+end
+for y = 0, 900, 40 do
+    local line = Instance.new("Frame")
+    line.BorderSizePixel = 0
+    line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
+    line.BackgroundTransparency = 0.68
+    line.Size = UDim2.fromOffset(1200, 1)
+    line.Position = UDim2.fromOffset(0, y)
+    line.Parent = grid
+end
+
+local status = label(main, "Auto Save: aktif bila file API executor tersedia", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(148, 510), 10)
+status.TextColor3 = Color3.fromRGB(165, 190, 175)
+
+local function objectColor(kind)
+    local colors = {
+        Road = Color3.fromRGB(210, 190, 145),
+        Path = Color3.fromRGB(190, 170, 125),
+        Building = Color3.fromRGB(105, 165, 210),
+        Area = Color3.fromRGB(75, 145, 105),
+        Landmark = Color3.fromRGB(220, 175, 75)
+    }
+    return colors[kind] or Color3.fromRGB(220, 80, 80)
+end
+
+local rendered = {}
+local function renderObjects()
+    for _, item in ipairs(rendered) do
+        if item and item.Parent then item:Destroy() end
+    end
+    table.clear(rendered)
+    for _, obj in ipairs(mapData.objects) do
+        if type(obj) == "table" and type(obj.x) == "number" and type(obj.y) == "number" then
+            local f = Instance.new("Frame")
+            f.BorderSizePixel = 0
+            f.BackgroundColor3 = objectColor(obj.kind)
+            f.BackgroundTransparency = obj.kind == "Area" and 0.55 or 0.12
+            f.Position = UDim2.fromOffset(obj.x, obj.y)
+            f.Size = UDim2.fromOffset(obj.w or 28, obj.h or 8)
+            f.Rotation = obj.rotation or 0
+            f.Parent = grid
+            if obj.kind == "Landmark" then corner(f, 20) end
+            table.insert(rendered, f)
         end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
+    end
+end
+renderObjects()
+
+local saveQueued = false
+local function queueAutosave()
+    if saveQueued then return end
+    saveQueued = true
+    task.delay(1.2, function()
+        saveQueued = false
+        local ok, message = saveData()
+        if ok then
+            status.Text = "Auto Save: tersimpan ke " .. DATA_FILE
+        elseif not FILE_API then
+            status.Text = "Auto Save tidak didukung executor ini. Gunakan Export JSON."
+        else
+            status.Text = "Auto Save gagal: " .. tostring(message)
         end
     end)
 end
 
--- Floating bubble: remains visible while the editor is minimized and can be dragged.
-local bubble = make("TextButton", {
-    Name = "FloatingBubble",
-    Size = UDim2.fromOffset(54, 54),
-    Position = UDim2.new(0, 22, 0.55, -27),
-    BackgroundColor3 = C.panel,
-    BackgroundTransparency = 0.08,
-    Text = "CM",
-    TextColor3 = C.accent,
-    TextSize = 15,
-    Font = Enum.Font.GothamBold,
-    BorderSizePixel = 0,
-    Visible = false,
-    AutoButtonColor = true,
-    ZIndex = 100,
-}, gui)
-round(bubble, 27)
-outline(bubble, C.accent)
+local drawing = false
+local lastPoint = nil
+local function addObject(x, y)
+    x = math.clamp(math.floor(x), 0, 1190)
+    y = math.clamp(math.floor(y), 0, 890)
+    if selectedTool == "Erase" then
+        for i = #mapData.objects, 1, -1 do
+            local o = mapData.objects[i]
+            if math.abs(o.x - x) < 35 and math.abs(o.y - y) < 35 then
+                table.remove(mapData.objects, i)
+                break
+            end
+        end
+    else
+        local dims = {
+            Road = {w=54,h=9}, Path = {w=38,h=5},
+            Building = {w=34,h=28}, Area = {w=90,h=65},
+            Landmark = {w=18,h=18}
+        }
+        local d = dims[selectedTool] or {w=24,h=12}
+        table.insert(mapData.objects, {
+            kind = selectedTool, x = x, y = y, w = d.w, h = d.h, rotation = 0
+        })
+    end
+    renderObjects()
+    queueAutosave()
+end
 
-local bubbleDragging = false
-local bubbleMoved = false
-local bubbleStartInput
-local bubbleStartPos
-bubble.InputBegan:Connect(function(input)
+canvas.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        bubbleDragging = true
-        bubbleMoved = false
-        bubbleStartInput = input.Position
-        bubbleStartPos = bubble.Position
+        local p = input.Position
+        local localX = p.X - canvas.AbsolutePosition.X + canvas.CanvasPosition.X
+        local localY = p.Y - canvas.AbsolutePosition.Y + canvas.CanvasPosition.Y
+        addObject(localX, localY)
+    end
+end)
+
+saveButton.MouseButton1Click:Connect(function()
+    local ok, message = saveData()
+    status.Text = message
+end)
+
+loadButton.MouseButton1Click:Connect(function()
+    local ok, message = loadData()
+    if ok then renderObjects() end
+    status.Text = message
+end)
+
+local function showTextPopup(titleText, initialText, onSubmit)
+    local popup = Instance.new("Frame")
+    popup.Size = UDim2.fromOffset(500, 330)
+    popup.Position = UDim2.new(0.5, -250, 0.5, -165)
+    popup.BackgroundColor3 = Color3.fromRGB(25, 31, 42)
+    popup.Parent = gui
+    popup.ZIndex = 20
+    corner(popup, 10)
+    local title = label(popup, titleText, UDim2.new(1, -50, 0, 30), UDim2.fromOffset(12, 4), 13)
+    title.ZIndex = 21
+    local box = Instance.new("TextBox")
+    box.ClearTextOnFocus = false
+    box.MultiLine = true
+    box.TextWrapped = false
+    box.TextXAlignment = Enum.TextXAlignment.Left
+    box.TextYAlignment = Enum.TextYAlignment.Top
+    box.Text = initialText or ""
+    box.Size = UDim2.new(1, -20, 1, -88)
+    box.Position = UDim2.fromOffset(10, 38)
+    box.BackgroundColor3 = Color3.fromRGB(13, 18, 25)
+    box.TextColor3 = Color3.fromRGB(230, 235, 242)
+    box.TextSize = 12
+    box.Font = Enum.Font.Code
+    box.Parent = popup
+    box.ZIndex = 21
+    local submit = button(popup, "APPLY", UDim2.fromOffset(90, 30), UDim2.new(1, -190, 1, -40))
+    submit.ZIndex = 21
+    local cancel = button(popup, "CLOSE", UDim2.fromOffset(90, 30), UDim2.new(1, -95, 1, -40))
+    cancel.ZIndex = 21
+    submit.MouseButton1Click:Connect(function()
+        onSubmit(box.Text)
+        popup:Destroy()
+    end)
+    cancel.MouseButton1Click:Connect(function() popup:Destroy() end)
+end
+
+exportButton.MouseButton1Click:Connect(function()
+    local ok, encoded = pcall(function() return HttpService:JSONEncode(mapData) end)
+    if ok then
+        showTextPopup("EXPORT JSON - salin teks ini", encoded, function() end)
+    else
+        status.Text = "Export JSON gagal"
+    end
+end)
+
+importButton.MouseButton1Click:Connect(function()
+    showTextPopup("IMPORT JSON - tempel data peta", "", function(raw)
+        local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+        if ok and type(decoded) == "table" and type(decoded.objects) == "table" then
+            mapData = decoded
+            renderObjects()
+            queueAutosave()
+            status.Text = "JSON berhasil diimpor"
+        else
+            status.Text = "JSON tidak valid"
+        end
+    end)
+end)
+
+
+-- SETTINGS PAGE
+local settingsPanel = Instance.new("Frame")
+settingsPanel.Name = "SettingsPage"
+settingsPanel.Size = UDim2.fromOffset(330, 365)
+settingsPanel.Position = UDim2.new(0.5, -165, 0.5, -182)
+settingsPanel.BackgroundColor3 = Color3.fromRGB(25, 32, 43)
+settingsPanel.Visible = false
+settingsPanel.ZIndex = 30
+settingsPanel.Parent = main
+corner(settingsPanel, 10)
+stroke(settingsPanel, 0.2)
+
+local settingsTitle = label(settingsPanel, "CANVAS MAPS SETTINGS", UDim2.new(1, -50, 0, 30), UDim2.fromOffset(12, 4), 13)
+settingsTitle.ZIndex = 31
+local settingsClose = button(settingsPanel, "×", UDim2.fromOffset(30, 26), UDim2.new(1, -38, 0, 5))
+settingsClose.ZIndex = 31
+settingsClose.MouseButton1Click:Connect(function()
+    settingsPanel.Visible = false
+end)
+
+mapData.settings = mapData.settings or {}
+local cfg = mapData.settings
+cfg.editorWidth = tonumber(cfg.editorWidth) or 820
+cfg.editorHeight = tonumber(cfg.editorHeight) or 520
+cfg.canvasWidth = tonumber(cfg.canvasWidth) or 1200
+cfg.canvasHeight = tonumber(cfg.canvasHeight) or 900
+cfg.transparency = tonumber(cfg.transparency) or 0.08
+cfg.scale = tonumber(cfg.scale) or 1
+
+local settingsRows = {
+    {key="editorWidth", title="Lebar jendela", min=560, max=1100, step=40, unit=" px"},
+    {key="editorHeight", title="Tinggi jendela", min=380, max=760, step=30, unit=" px"},
+    {key="canvasWidth", title="Lebar area peta", min=600, max=2400, step=100, unit=" px"},
+    {key="canvasHeight", title="Panjang area peta", min=500, max=2000, step=100, unit=" px"},
+    {key="transparency", title="Transparansi", min=0, max=0.7, step=0.05, unit=""},
+    {key="scale", title="Skala UI", min=0.6, max=1.3, step=0.05, unit="x"}
+}
+
+local function rebuildGrid()
+    for _, child in ipairs(grid:GetChildren()) do
+        if child.Name == "SettingsGridLine" then child:Destroy() end
+    end
+    for x = 0, cfg.canvasWidth, 40 do
+        local line = Instance.new("Frame")
+        line.Name = "SettingsGridLine"
+        line.BorderSizePixel = 0
+        line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
+        line.BackgroundTransparency = 0.68
+        line.Size = UDim2.fromOffset(1, cfg.canvasHeight)
+        line.Position = UDim2.fromOffset(x, 0)
+        line.Parent = grid
+    end
+    for y = 0, cfg.canvasHeight, 40 do
+        local line = Instance.new("Frame")
+        line.Name = "SettingsGridLine"
+        line.BorderSizePixel = 0
+        line.BackgroundColor3 = Color3.fromRGB(54, 67, 78)
+        line.BackgroundTransparency = 0.68
+        line.Size = UDim2.fromOffset(cfg.canvasWidth, 1)
+        line.Position = UDim2.fromOffset(0, y)
+        line.Parent = grid
+    end
+    canvas.CanvasSize = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
+    grid.Size = UDim2.fromOffset(cfg.canvasWidth, cfg.canvasHeight)
+end
+
+local function applySettings()
+    main.Size = UDim2.fromOffset(cfg.editorWidth, cfg.editorHeight)
+    main.BackgroundTransparency = cfg.transparency
+    canvas.BackgroundTransparency = math.clamp(cfg.transparency + 0.05, 0, 0.85)
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+    local autoFit = math.min(0.82, viewport.X / 1050, viewport.Y / 680)
+    mainScale.Scale = math.clamp(autoFit * cfg.scale, 0.45, 1.15)
+    rebuildGrid()
+    queueAutosave()
+end
+
+for i, row in ipairs(settingsRows) do
+    local y = 42 + (i - 1) * 49
+    local title = label(settingsPanel, row.title, UDim2.fromOffset(132, 28), UDim2.fromOffset(12, y), 11)
+    title.ZIndex = 31
+    local value = label(settingsPanel, "", UDim2.fromOffset(82, 28), UDim2.fromOffset(145, y), 10)
+    value.ZIndex = 31
+    local minus = button(settingsPanel, "−", UDim2.fromOffset(28, 27), UDim2.fromOffset(238, y))
+    local plus = button(settingsPanel, "+", UDim2.fromOffset(28, 27), UDim2.fromOffset(276, y))
+    minus.ZIndex, plus.ZIndex = 31, 31
+
+    local function refresh()
+        local v = cfg[row.key]
+        if row.key == "transparency" then
+            value.Text = string.format("%d%%", math.floor(v * 100 + 0.5))
+        else
+            value.Text = tostring(v) .. row.unit
+        end
+    end
+    refresh()
+
+    minus.MouseButton1Click:Connect(function()
+        cfg[row.key] = math.max(row.min, math.floor((cfg[row.key] - row.step) * 100 + 0.5) / 100)
+        refresh()
+        applySettings()
+    end)
+    plus.MouseButton1Click:Connect(function()
+        cfg[row.key] = math.min(row.max, math.floor((cfg[row.key] + row.step) * 100 + 0.5) / 100)
+        refresh()
+        applySettings()
+    end)
+end
+
+local resetSettings = button(settingsPanel, "RESET PENGATURAN", UDim2.fromOffset(150, 28), UDim2.fromOffset(12, 336))
+resetSettings.ZIndex = 31
+resetSettings.MouseButton1Click:Connect(function()
+    cfg.editorWidth, cfg.editorHeight = 820, 520
+    cfg.canvasWidth, cfg.canvasHeight = 1200, 900
+    cfg.transparency, cfg.scale = 0.08, 1
+    for i, row in ipairs(settingsRows) do
+        local valueLabel = settingsPanel:GetChildren()
+        -- Refresh the displayed values by locating the row's value label.
+        for _, obj in ipairs(valueLabel) do
+            if obj:IsA("TextLabel") and obj.Position.Y.Offset == 42 + (i - 1) * 49
+                and obj.Position.X.Offset == 145 then
+                if row.key == "transparency" then
+                    obj.Text = "8%"
+                else
+                    obj.Text = tostring(cfg[row.key]) .. row.unit
+                end
+            end
+        end
+    end
+    applySettings()
+end)
+
+settingsButton.MouseButton1Click:Connect(function()
+    settingsPanel.Visible = not settingsPanel.Visible
+end)
+
+-- Draggable editor window.
+local dragging, dragStart, startPos = false, nil, nil
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
     end
 end)
 UserInputService.InputChanged:Connect(function(input)
-    if bubbleDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - bubbleStartInput
-        if delta.Magnitude > 5 then bubbleMoved = true end
-        bubble.Position = UDim2.new(
-            bubbleStartPos.X.Scale, bubbleStartPos.X.Offset + delta.X,
-            bubbleStartPos.Y.Scale, bubbleStartPos.Y.Offset + delta.Y
-        )
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
     end
 end)
-UserInputService.InputEnded:Connect(function(input)
+
+-- Floating bubble remains on screen while the editor is minimized.
+local bubble = Instance.new("TextButton")
+bubble.Name = "CanvasMapsBubble"
+bubble.Size = UDim2.fromOffset(48, 48)
+bubble.Position = UDim2.new(0, 24, 0.55, 0)
+bubble.BackgroundColor3 = Color3.fromRGB(40, 105, 145)
+bubble.Text = "CM"
+bubble.TextColor3 = Color3.new(1, 1, 1)
+bubble.Font = Enum.Font.GothamBold
+bubble.TextSize = 14
+bubble.Visible = false
+bubble.Parent = gui
+corner(bubble, 24)
+stroke(bubble, 0.1)
+
+local bubbleDrag, bubbleStart, bubblePos, moved = false, nil, nil, false
+bubble.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        bubbleDragging = false
+        bubbleDrag = true
+        moved = false
+        bubbleStart = input.Position
+        bubblePos = bubble.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                bubbleDrag = false
+                if not moved then
+                    main.Visible = true
+                    bubble.Visible = false
+                end
+            end
+        end)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if bubbleDrag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - bubbleStart
+        if math.abs(delta.X) + math.abs(delta.Y) > 6 then moved = true end
+        bubble.Position = UDim2.new(bubblePos.X.Scale, bubblePos.X.Offset + delta.X, bubblePos.Y.Scale, bubblePos.Y.Offset + delta.Y)
     end
 end)
 
@@ -187,522 +579,15 @@ minimize.MouseButton1Click:Connect(function()
     main.Visible = false
     bubble.Visible = true
 end)
-bubble.Activated:Connect(function()
-    if not bubbleMoved then
-        main.Visible = true
-        bubble.Visible = false
-    end
-end)
-close.MouseButton1Click:Connect(function() gui:Destroy() end)
-
-local left = make("Frame", {
-    Position = UDim2.fromOffset(0, 48),
-    Size = UDim2.new(0, 174, 1, -48),
-    BackgroundColor3 = C.panel,
-    BorderSizePixel = 0,
-}, main)
-
-local right = make("Frame", {
-    Position = UDim2.new(1, -178, 0, 48),
-    Size = UDim2.new(0, 178, 1, -48),
-    BackgroundColor3 = C.panel,
-    BorderSizePixel = 0,
-}, main)
-
-local view = make("Frame", {
-    Position = UDim2.fromOffset(184, 58),
-    Size = UDim2.new(1, -372, 1, -92),
-    BackgroundColor3 = Color3.fromRGB(8, 14, 20),
-    ClipsDescendants = true,
-    BorderSizePixel = 0,
-}, main)
-round(view, 8)
-outline(view)
-
-local canvas = make("Frame", {
-    Name = "MapCanvas",
-    Size = UDim2.fromOffset(1400, 1000),
-    Position = UDim2.new(0.5, -700, 0.5, -500),
-    BackgroundColor3 = Color3.fromRGB(11, 19, 26),
-    BorderSizePixel = 0,
-}, view)
-
--- Subtle map grid.
-for x = 0, 1400, 40 do
-    make("Frame", {
-        Position = UDim2.fromOffset(x, 0),
-        Size = UDim2.new(0, 1, 1, 0),
-        BackgroundColor3 = Color3.fromRGB(23, 36, 46),
-        BorderSizePixel = 0,
-    }, canvas)
-end
-for y = 0, 1000, 40 do
-    make("Frame", {
-        Position = UDim2.fromOffset(0, y),
-        Size = UDim2.new(1, 0, 0, 1),
-        BackgroundColor3 = Color3.fromRGB(23, 36, 46),
-        BorderSizePixel = 0,
-    }, canvas)
-end
-
-local axisX = make("Frame", {Position = UDim2.fromOffset(0, 500), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Color3.fromRGB(53, 76, 91), BorderSizePixel = 0}, canvas)
-local axisY = make("Frame", {Position = UDim2.fromOffset(700, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = Color3.fromRGB(53, 76, 91), BorderSizePixel = 0}, canvas)
-text(canvas, "0, 0", 10, C.muted).Position = UDim2.fromOffset(708, 482)
-
-local toolTitle = text(left, "DRAWING TOOLS", 10, C.muted, Enum.Font.GothamBold)
-toolTitle.Position = UDim2.fromOffset(13, 13)
-toolTitle.Size = UDim2.fromOffset(145, 18)
-
-local toolDefs = {
-    {"Select / Pan", "Select"},
-    {"Draw road", "Road"},
-    {"Draw path", "Path"},
-    {"Building", "Building"},
-    {"Area", "Area"},
-    {"Landmark", "Landmark"},
-    {"Eraser", "Eraser"},
-}
-local toolButtons = {}
-for i, def in ipairs(toolDefs) do
-    local b = btn(left, def[1], 148, 31)
-    b.Position = UDim2.fromOffset(13, 39 + (i - 1) * 37)
-    toolButtons[def[2]] = b
-end
-
-local zoomLabel = text(left, "CANVAS VIEW", 10, C.muted, Enum.Font.GothamBold)
-zoomLabel.Position = UDim2.fromOffset(13, 310)
-zoomLabel.Size = UDim2.fromOffset(140, 18)
-local zoomIn = btn(left, "Zoom +", 70, 30)
-zoomIn.Position = UDim2.fromOffset(13, 334)
-local zoomOut = btn(left, "Zoom −", 70, 30)
-zoomOut.Position = UDim2.fromOffset(91, 334)
-local undoBtn = btn(left, "Undo", 70, 30)
-undoBtn.Position = UDim2.fromOffset(13, 372)
-local clearBtn = btn(left, "Clear", 70, 30)
-clearBtn.Position = UDim2.fromOffset(91, 372)
-local exportBtn = btn(left, "Export map JSON", 148, 32)
-exportBtn.Position = UDim2.fromOffset(13, 414)
-exportBtn.BackgroundColor3 = Color3.fromRGB(24, 75, 69)
-
-local rightTitle = text(right, "MAP LAYERS", 10, C.muted, Enum.Font.GothamBold)
-rightTitle.Position = UDim2.fromOffset(13, 13)
-rightTitle.Size = UDim2.fromOffset(150, 18)
-
-local layerNames = {"Roads", "Paths", "Buildings", "Areas", "Landmarks"}
-local layerEnabled = {Roads = true, Paths = true, Buildings = true, Areas = true, Landmarks = true}
-local layerRows = {}
-local layerY = 40
-for _, name in ipairs(layerNames) do
-    local row = make("Frame", {
-        Position = UDim2.fromOffset(10, layerY),
-        Size = UDim2.fromOffset(158, 30),
-        BackgroundColor3 = C.panel2,
-        BorderSizePixel = 0,
-    }, right)
-    round(row, 6)
-    local nameLabel = text(row, name, 10, C.text)
-    nameLabel.Position = UDim2.fromOffset(9, 0)
-    nameLabel.Size = UDim2.new(1, -48, 1, 0)
-    local toggle = btn(row, "ON", 34, 22)
-    toggle.Position = UDim2.new(1, -39, 0.5, -11)
-    toggle.TextSize = 9
-    layerRows[name] = toggle
-    toggle.MouseButton1Click:Connect(function()
-        layerEnabled[name] = not layerEnabled[name]
-        toggle.Text = layerEnabled[name] and "ON" or "OFF"
-        toggle.TextColor3 = layerEnabled[name] and C.accent or C.muted
-        for _, record in ipairs(records) do
-            if record.layer == name then record.gui.Visible = layerEnabled[name] end
-        end
-    end)
-    layerY = layerY + 36
-end
-
-local propsTitle = text(right, "SELECTED OBJECT", 10, C.muted, Enum.Font.GothamBold)
-propsTitle.Position = UDim2.fromOffset(13, 238)
-propsTitle.Size = UDim2.fromOffset(150, 18)
-local selectedInfo = text(right, "No object selected", 10, C.muted)
-selectedInfo.Position = UDim2.fromOffset(13, 263)
-selectedInfo.Size = UDim2.fromOffset(150, 48)
-selectedInfo.TextWrapped = true
-selectedInfo.TextYAlignment = Enum.TextYAlignment.Top
-
-local help = text(right, "Draw: click and drag\nRoad / Path: freehand\nBuilding / Area: rectangle\nLandmark: click once\nPan: Select tool + drag\nZoom: buttons or mouse wheel", 9, C.muted)
-help.Position = UDim2.fromOffset(13, 330)
-help.Size = UDim2.fromOffset(151, 105)
-help.TextWrapped = true
-help.TextYAlignment = Enum.TextYAlignment.Top
-
-local footer = text(main, "TOOL: SELECT  ·  CANVAS UNITS  ·  MANUAL MAP EDITOR", 9, C.muted)
-footer.Position = UDim2.new(0, 186, 1, -25)
-footer.Size = UDim2.new(1, -370, 0, 15)
-
-local records = {}
-local selectedTool = "Select"
-local zoom = 1
-local dragPan = nil
-local drawStart = nil
-local activeStroke = nil
-local undoStack = {}
-
-local function setTool(tool)
-    selectedTool = tool
-    for name, b in pairs(toolButtons) do
-        b.BackgroundColor3 = name == tool and Color3.fromRGB(25, 66, 65) or C.panel2
-        b.TextColor3 = name == tool and C.accent or C.text
-    end
-    footer.Text = "TOOL: " .. string.upper(tool) .. "  ·  CANVAS UNITS  ·  MANUAL MAP EDITOR"
-end
-for name, b in pairs(toolButtons) do
-    b.MouseButton1Click:Connect(function() setTool(name) end)
-end
-setTool("Select")
-
-local function pointFromInput(input)
-    local p = input.Position
-    local a = canvas.AbsolutePosition
-    return Vector2.new((p.X - a.X) / zoom, (p.Y - a.Y) / zoom)
-end
-
-local function layerFor(tool)
-    if tool == "Road" then return "Roads" end
-    if tool == "Path" then return "Paths" end
-    if tool == "Building" then return "Buildings" end
-    if tool == "Area" then return "Areas" end
-    if tool == "Landmark" then return "Landmarks" end
-    return nil
-end
-
-local function remember(guiObject, kind, data)
-    local layer = layerFor(kind)
-    local rec = {gui = guiObject, kind = kind, data = data, layer = layer}
-    table.insert(records, rec)
-    table.insert(undoStack, rec)
-    guiObject.Parent = canvas
-    if layer and layerEnabled[layer] == false then guiObject.Visible = false end
-    return rec
-end
-
-local function lineBetween(a, b, color, thickness, kind)
-    local delta = b - a
-    local len = delta.Magnitude
-    if len < 1 then return end
-    local line = make("Frame", {
-        AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.fromOffset(a.X, a.Y),
-        Size = UDim2.fromOffset(len, thickness),
-        Rotation = math.deg(math.atan2(delta.Y, delta.X)),
-        BackgroundColor3 = color,
-        BorderSizePixel = 0,
-        ZIndex = 4,
-    }, canvas)
-    round(line, math.max(2, thickness / 2))
-    remember(line, kind, {x1 = a.X, y1 = a.Y, x2 = b.X, y2 = b.Y, thickness = thickness})
-end
-
-local function addLandmark(p)
-    local dot = make("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromOffset(p.X, p.Y),
-        Size = UDim2.fromOffset(15, 15),
-        BackgroundColor3 = C.landmark,
-        BorderSizePixel = 0,
-        ZIndex = 6,
-    }, canvas)
-    round(dot, 8)
-    outline(dot, C.white)
-    local tag = make("TextLabel", {
-        Position = UDim2.fromOffset(p.X + 12, p.Y - 10),
-        Size = UDim2.fromOffset(120, 22),
-        BackgroundColor3 = C.panel,
-        Text = "Landmark",
-        TextColor3 = C.text,
-        TextSize = 10,
-        Font = Enum.Font.GothamMedium,
-        BorderSizePixel = 0,
-        ZIndex = 6,
-    }, canvas)
-    round(tag, 5)
-    local rec = remember(dot, "Landmark", {x = p.X, y = p.Y, name = "Landmark"})
-    rec.label = tag
-    table.insert(undoStack, {gui = tag, kind = "Label", data = {}})
-end
-
-local function addRectangle(a, b, kind)
-    local x, y = math.min(a.X, b.X), math.min(a.Y, b.Y)
-    local w, h = math.max(8, math.abs(b.X - a.X)), math.max(8, math.abs(b.Y - a.Y))
-    local color = kind == "Building" and C.building or C.area
-    local box = make("Frame", {
-        Position = UDim2.fromOffset(x, y),
-        Size = UDim2.fromOffset(w, h),
-        BackgroundColor3 = color,
-        BackgroundTransparency = kind == "Building" and 0.22 or 0.55,
-        BorderSizePixel = 0,
-        ZIndex = 3,
-    }, canvas)
-    round(box, 5)
-    outline(box, color)
-    local tag = make("TextLabel", {
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 1, 0),
-        Text = kind == "Building" and "BUILDING" or "AREA",
-        TextColor3 = C.text,
-        TextSize = 9,
-        Font = Enum.Font.GothamBold,
-        ZIndex = 4,
-    }, box)
-    local rec = remember(box, kind, {x = x, y = y, w = w, h = h})
-    rec.label = tag
-end
-
-local function eraseAt(p)
-    for i = #records, 1, -1 do
-        local r = records[i]
-        local g = r.gui
-        if g and g.Parent then
-            local pos = g.AbsolutePosition
-            local size = g.AbsoluteSize
-            if p.X * zoom + canvas.AbsolutePosition.X >= pos.X - 8
-                and p.X * zoom + canvas.AbsolutePosition.X <= pos.X + size.X + 8
-                and p.Y * zoom + canvas.AbsolutePosition.Y >= pos.Y - 8
-                and p.Y * zoom + canvas.AbsolutePosition.Y <= pos.Y + size.Y + 8 then
-                g:Destroy()
-                if r.label then r.label:Destroy() end
-                table.remove(records, i)
-                selectedInfo.Text = "Object erased"
-                return
-            end
-        end
-    end
-end
-
-local function updateZoom(newZoom, anchor)
-    newZoom = math.clamp(newZoom, 0.35, 2.5)
-    local oldZoom = zoom
-    if anchor then
-        local relative = anchor - canvas.AbsolutePosition
-        local localPoint = relative / oldZoom
-        zoom = newZoom
-        local newPos = anchor - localPoint * newZoom
-        canvas.Position = UDim2.fromOffset(newPos.X - view.AbsolutePosition.X, newPos.Y - view.AbsolutePosition.Y)
-    else
-        zoom = newZoom
-        canvas.Size = UDim2.fromOffset(1400 * zoom, 1000 * zoom)
-        canvas.Position = UDim2.new(0.5, -700 * zoom, 0.5, -500 * zoom)
-    end
-    if anchor then
-        canvas.Size = UDim2.fromOffset(1400 * zoom, 1000 * zoom)
-    end
-    footer.Text = "TOOL: " .. string.upper(selectedTool) .. "  ·  ZOOM: " .. math.floor(zoom * 100) .. "%"
-end
-
-zoomIn.MouseButton1Click:Connect(function() updateZoom(zoom * 1.2) end)
-zoomOut.MouseButton1Click:Connect(function() updateZoom(zoom / 1.2) end)
-
-local function startDraw(input)
-    local p = pointFromInput(input)
-    if selectedTool == "Select" then
-        dragPan = {input = input, start = input.Position, pos = canvas.Position}
-    elseif selectedTool == "Landmark" then
-        addLandmark(p)
-    elseif selectedTool == "Eraser" then
-        eraseAt(p)
-    else
-        drawStart = p
-        if selectedTool == "Road" or selectedTool == "Path" then
-            activeStroke = {last = p, kind = selectedTool}
-        end
-    end
-end
-
-view.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        startDraw(input)
-    end
+close.MouseButton1Click:Connect(function()
+    -- Save before closing; the bubble can reopen the editor.
+    saveData()
+    main.Visible = false
+    bubble.Visible = true
 end)
 
-UserInputService.InputChanged:Connect(function(input)
-    if dragPan and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local d = input.Position - dragPan.start
-        canvas.Position = UDim2.new(dragPan.pos.X.Scale, dragPan.pos.X.Offset + d.X, dragPan.pos.Y.Scale, dragPan.pos.Y.Offset + d.Y)
-    elseif activeStroke and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local p = pointFromInput(input)
-        local color = activeStroke.kind == "Road" and C.road or C.path
-        local thick = activeStroke.kind == "Road" and 9 or 4
-        lineBetween(activeStroke.last, p, color, thick, activeStroke.kind)
-        activeStroke.last = p
-    end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        if drawStart and (selectedTool == "Building" or selectedTool == "Area") then
-            local p = pointFromInput(input)
-            addRectangle(drawStart, p, selectedTool)
-        end
-        drawStart = nil
-        activeStroke = nil
-        dragPan = nil
-    end
-end)
-
--- Undo last created visual record.
-undoBtn.MouseButton1Click:Connect(function()
-    local rec = table.remove(undoStack)
-    if rec and rec.gui and rec.gui.Parent then rec.gui:Destroy() end
-    for i = #records, 1, -1 do
-        if records[i].gui == (rec and rec.gui) then
-            if records[i].label then records[i].label:Destroy() end
-            table.remove(records, i)
-            break
-        end
-    end
-end)
-
-clearBtn.MouseButton1Click:Connect(function()
-    for _, r in ipairs(records) do
-        if r.gui then r.gui:Destroy() end
-        if r.label then r.label:Destroy() end
-    end
-    records = {}
-    undoStack = {}
-    selectedInfo.Text = "Canvas cleared"
-end)
-
--- Export as JSON in a popup textbox; copy/save it using the executor's supported method if available.
-local function exportData()
-    local data = {
-        app = "Canvas Maps",
-        version = "0.2",
-        mapName = "COR World Draft",
-        canvas = {width = 1400, height = 1000, unit = "canvas_unit"},
-        objects = {},
-    }
-    for _, r in ipairs(records) do
-        if r.gui and r.gui.Parent and r.kind ~= "Label" then
-            local d = {}
-            for k, v in pairs(r.data) do d[k] = v end
-            d.type = r.kind
-            table.insert(data.objects, d)
-        end
-    end
-    local encoded = HttpService:JSONEncode(data)
-    local popup = make("Frame", {
-        Size = UDim2.fromOffset(560, 330),
-        Position = UDim2.new(0.5, -280, 0.5, -165),
-        BackgroundColor3 = C.panel,
-        BorderSizePixel = 0,
-        ZIndex = 20,
-    }, gui)
-    round(popup, 10)
-    outline(popup, C.accent)
-    local heading = text(popup, "EXPORT MAP DATA · JSON", 12, C.accent, Enum.Font.GothamBold)
-    heading.Position = UDim2.fromOffset(14, 9)
-    heading.Size = UDim2.fromOffset(400, 24)
-    local box = make("TextBox", {
-        Position = UDim2.fromOffset(14, 40),
-        Size = UDim2.new(1, -28, 1, -92),
-        BackgroundColor3 = C.bg,
-        TextColor3 = C.text,
-        TextSize = 11,
-        Font = Enum.Font.Code,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-        TextWrapped = false,
-        ClearTextOnFocus = false,
-        MultiLine = true,
-        Text = encoded,
-        ZIndex = 21,
-    }, popup)
-    outline(box)
-    local closePopup = btn(popup, "Close", 90, 30)
-    closePopup.Position = UDim2.new(1, -104, 1, -40)
-    closePopup.ZIndex = 22
-    closePopup.MouseButton1Click:Connect(function() popup:Destroy() end)
-    local hint = text(popup, "Select all text and copy it to save your map JSON.", 9, C.muted)
-    hint.Position = UDim2.new(0, 14, 1, -39)
-    hint.Size = UDim2.fromOffset(360, 28)
-    hint.ZIndex = 22
-    box:CaptureFocus()
+if FILE_API then
+    status.Text = "Auto Save aktif: " .. DATA_FILE
+else
+    status.Text = "File API tidak tersedia: gunakan Export JSON agar data tidak hilang"
 end
-exportBtn.MouseButton1Click:Connect(exportData)
-
--- Import JSON pasted into the popup textbox.
-local importBtn = btn(right, "Import JSON", 150, 30)
-importBtn.Position = UDim2.fromOffset(13, 465)
-importBtn.MouseButton1Click:Connect(function()
-    local popup = make("Frame", {
-        Size = UDim2.fromOffset(560, 330),
-        Position = UDim2.new(0.5, -280, 0.5, -165),
-        BackgroundColor3 = C.panel,
-        BorderSizePixel = 0,
-        ZIndex = 20,
-    }, gui)
-    round(popup, 10)
-    outline(popup, C.accent)
-    local heading = text(popup, "IMPORT MAP DATA · JSON", 12, C.accent, Enum.Font.GothamBold)
-    heading.Position = UDim2.fromOffset(14, 9)
-    heading.Size = UDim2.fromOffset(400, 24)
-    local box = make("TextBox", {
-        Position = UDim2.fromOffset(14, 40),
-        Size = UDim2.new(1, -28, 1, -92),
-        BackgroundColor3 = C.bg,
-        TextColor3 = C.text,
-        TextSize = 11,
-        Font = Enum.Font.Code,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-        TextWrapped = false,
-        ClearTextOnFocus = false,
-        MultiLine = true,
-        Text = "",
-        PlaceholderText = "Paste exported Canvas Maps JSON here...",
-        ZIndex = 21,
-    }, popup)
-    outline(box)
-    local load = btn(popup, "Load", 80, 30)
-    load.Position = UDim2.new(1, -184, 1, -40)
-    load.ZIndex = 22
-    local cancel = btn(popup, "Cancel", 80, 30)
-    cancel.Position = UDim2.new(1, -94, 1, -40)
-    cancel.ZIndex = 22
-    cancel.MouseButton1Click:Connect(function() popup:Destroy() end)
-    load.MouseButton1Click:Connect(function()
-        local ok, data = pcall(function() return HttpService:JSONDecode(box.Text) end)
-        if not ok or type(data) ~= "table" or type(data.objects) ~= "table" then
-            heading.Text = "INVALID JSON — CHECK THE DATA"
-            heading.TextColor3 = C.landmark
-            return
-        end
-        for _, r in ipairs(records) do
-            if r.gui then r.gui:Destroy() end
-            if r.label then r.label:Destroy() end
-        end
-        records, undoStack = {}, {}
-        for _, obj in ipairs(data.objects) do
-            local kind = obj.type
-            if kind == "Road" or kind == "Path" then
-                local color = kind == "Road" and C.road or C.path
-                lineBetween(Vector2.new(obj.x1, obj.y1), Vector2.new(obj.x2, obj.y2), color, obj.thickness or 5, kind)
-            elseif kind == "Building" or kind == "Area" then
-                addRectangle(Vector2.new(obj.x, obj.y), Vector2.new(obj.x + obj.w, obj.y + obj.h), kind)
-            elseif kind == "Landmark" then
-                addLandmark(Vector2.new(obj.x, obj.y))
-            end
-        end
-        popup:Destroy()
-    end)
-    box:CaptureFocus()
-end)
-
--- Mouse-wheel zoom on desktop.
-view.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseWheel then
-        local factor = input.Position.Z > 0 and 1.12 or 0.89
-        updateZoom(zoom * factor, UserInputService:GetMouseLocation())
-    end
-end)
-
--- Initial state hint.
-selectedInfo.Text = "Belum ada objek.\nPilih tool di kiri, lalu gambar pada canvas."
-print("[Canvas Maps] v0.1 loaded. Manual map editor ready.")
