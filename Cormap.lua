@@ -1,3 +1,12 @@
+--[[
+CANVAS MAPS v0.7 - MAP OBJECT LIBRARY
+Manual COR world-map editor with floating bubble + persistent autosave.
+Data is stored locally through executor file APIs when available:
+  CanvasMaps/COR_Map.json
+If file APIs are unavailable, the editor remains usable but data only lasts
+for the current script session. Export/Import JSON are provided as fallback.
+]]
+
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
@@ -19,9 +28,13 @@ local function ensureFolder()
 end
 
 local mapData = {
-    version = 5,
+    version = 7,
     title = "COR World Map",
+    mapId = "COR-MAP-001",
+    nextObjectId = 1,
     objects = {},
+    roadNodes = {},
+    roadEdges = {},
     view = { zoom = 1 }
 }
 
@@ -56,6 +69,18 @@ end
 
 -- Load previous map before building the interface.
 loadData()
+mapData.version = 7
+mapData.mapId = mapData.mapId or "COR-MAP-001"
+mapData.roadNodes = mapData.roadNodes or {}
+mapData.roadEdges = mapData.roadEdges or {}
+local maxId = 0
+for _, obj in ipairs(mapData.objects) do
+    if type(obj) == "table" then
+        local n = tonumber(tostring(obj.id or ""):match("(%d+)$"))
+        if n and n > maxId then maxId = n end
+    end
+end
+mapData.nextObjectId = math.max(tonumber(mapData.nextObjectId) or 1, maxId + 1)
 
 local old = playerGui:FindFirstChild("CanvasMapsGui")
 if old then old:Destroy() end
@@ -159,10 +184,10 @@ corner(toolbar, 9)
 
 label(toolbar, "TOOLS", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(9, 7), 11)
 local selectedTool = "Road"
-local tools = {"Road", "Path", "Building", "Area", "Landmark", "Erase"}
+local tools = {"Dirt Road", "Paving", "Asphalt", "Building", "Rice Field", "River", "Bridge", "Landmark", "Erase"}
 local toolButtons = {}
 for i, toolName in ipairs(tools) do
-    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 34), UDim2.fromOffset(8, 34 + (i-1)*40))
+    local b = button(toolbar, toolName, UDim2.new(1, -16, 0, 27), UDim2.fromOffset(8, 32 + (i-1)*29))
     toolButtons[toolName] = b
     b.MouseButton1Click:Connect(function()
         selectedTool = toolName
@@ -173,11 +198,11 @@ for i, toolName in ipairs(tools) do
 end
 toolButtons.Road.BackgroundColor3 = Color3.fromRGB(54, 105, 145)
 
-local saveButton = button(toolbar, "SAVE NOW", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 290))
+local saveButton = button(toolbar, "SAVE NOW", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 300))
 saveButton.BackgroundColor3 = Color3.fromRGB(45, 105, 78)
-local loadButton = button(toolbar, "LOAD FILE", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 328))
-local exportButton = button(toolbar, "EXPORT JSON", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 366))
-local importButton = button(toolbar, "IMPORT JSON", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 404))
+local loadButton = button(toolbar, "LOAD FILE", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 332))
+local exportButton = button(toolbar, "EXPORT JSON", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 364))
+local importButton = button(toolbar, "IMPORT JSON", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 396))
 
 local canvas = Instance.new("ScrollingFrame")
 canvas.Name = "MapCanvas"
@@ -216,38 +241,83 @@ for y = 0, 900, 40 do
     line.Parent = grid
 end
 
-local status = label(main, "Auto Save: aktif bila file API executor tersedia", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(148, 510), 10)
+local status = label(main, "Auto Save: data objek + ID + alamat", UDim2.new(1, -20, 0, 18), UDim2.fromOffset(148, 510), 10)
 status.TextColor3 = Color3.fromRGB(165, 190, 175)
 
-local function objectColor(kind)
-    local colors = {
-        Road = Color3.fromRGB(210, 190, 145),
-        Path = Color3.fromRGB(190, 170, 125),
-        Building = Color3.fromRGB(105, 165, 210),
-        Area = Color3.fromRGB(75, 145, 105),
-        Landmark = Color3.fromRGB(220, 175, 75)
-    }
-    return colors[kind] or Color3.fromRGB(220, 80, 80)
+local function makeLabel(parent, text, size, pos, color, fontSize)
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1
+    t.Text = text
+    t.TextColor3 = color or Color3.new(1,1,1)
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = fontSize or 10
+    t.TextScaled = false
+    t.Size = size
+    t.Position = pos
+    t.Parent = parent
+    return t
 end
 
 local rendered = {}
 local function renderObjects()
-    for _, item in ipairs(rendered) do
-        if item and item.Parent then item:Destroy() end
-    end
+    for _, item in ipairs(rendered) do if item and item.Parent then item:Destroy() end end
     table.clear(rendered)
     for _, obj in ipairs(mapData.objects) do
         if type(obj) == "table" and type(obj.x) == "number" and type(obj.y) == "number" then
-            local f = Instance.new("Frame")
-            f.BorderSizePixel = 0
-            f.BackgroundColor3 = objectColor(obj.kind)
-            f.BackgroundTransparency = obj.kind == "Area" and 0.55 or 0.12
-            f.Position = UDim2.fromOffset(obj.x, obj.y)
-            f.Size = UDim2.fromOffset(obj.w or 28, obj.h or 8)
-            f.Rotation = obj.rotation or 0
-            f.Parent = grid
-            if obj.kind == "Landmark" then corner(f, 20) end
-            table.insert(rendered, f)
+            local kind = obj.kind or "Landmark"
+            local holder = Instance.new("Frame")
+            holder.Name = tostring(obj.id or "MapObject")
+            holder.BackgroundTransparency = 1
+            holder.BorderSizePixel = 0
+            holder.Position = UDim2.fromOffset(obj.x, obj.y)
+            holder.Size = UDim2.fromOffset(obj.w or 36, obj.h or 28)
+            holder.Rotation = obj.rotation or 0
+            holder.Parent = grid
+            table.insert(rendered, holder)
+            local function part(name, pos, size, color, transparency)
+                local f = Instance.new("Frame")
+                f.Name = name; f.BorderSizePixel = 0; f.Position = pos; f.Size = size
+                f.BackgroundColor3 = color; f.BackgroundTransparency = transparency or 0
+                f.Parent = holder; return f
+            end
+            if kind == "Dirt Road" then
+                part("DirtSurface", UDim2.fromScale(0,0.22), UDim2.fromScale(1,0.56), Color3.fromRGB(151,111,69))
+                part("DirtEdgeTop", UDim2.fromScale(0,0.12), UDim2.fromScale(1,0.10), Color3.fromRGB(190,153,105))
+                part("DirtEdgeBottom", UDim2.fromScale(0,0.78), UDim2.fromScale(1,0.10), Color3.fromRGB(190,153,105))
+            elseif kind == "Paving" then
+                part("PavingBase", UDim2.fromScale(0,0.12), UDim2.fromScale(1,0.76), Color3.fromRGB(133,139,143))
+                for x=0,3 do part("PaverJoint", UDim2.new(x/4,0,0.12,0), UDim2.new(0,1,0,holder.AbsoluteSize.Y*0.76), Color3.fromRGB(85,92,98), 0.15) end
+            elseif kind == "Asphalt" then
+                part("AsphaltBase", UDim2.fromScale(0,0.08), UDim2.fromScale(1,0.84), Color3.fromRGB(48,55,63))
+                part("LaneMark", UDim2.fromScale(0.08,0.48), UDim2.fromScale(0.84,0.06), Color3.fromRGB(238,215,120))
+            elseif kind == "Building" then
+                part("BuildingBody", UDim2.fromScale(0.12,0.25), UDim2.fromScale(0.76,0.68), Color3.fromRGB(190,174,143))
+                local roof = part("Roof", UDim2.fromScale(0.04,0.02), UDim2.fromScale(0.92,0.38), Color3.fromRGB(139,65,58))
+                roof.Rotation = 0
+                part("Door", UDim2.fromScale(0.42,0.62), UDim2.fromScale(0.17,0.31), Color3.fromRGB(74,51,38))
+                part("Window", UDim2.fromScale(0.20,0.43), UDim2.fromScale(0.17,0.16), Color3.fromRGB(112,184,205))
+                part("Window2", UDim2.fromScale(0.64,0.43), UDim2.fromScale(0.17,0.16), Color3.fromRGB(112,184,205))
+            elseif kind == "Rice Field" then
+                local base = part("Field", UDim2.fromScale(0,0), UDim2.fromScale(1,1), Color3.fromRGB(91,143,77))
+                corner(base, 4)
+                for x=1,3 do part("PaddyRow", UDim2.new(x/4,0,0.08,0), UDim2.new(0,2,0.84,0), Color3.fromRGB(177,190,105)) end
+                part("WaterChannel", UDim2.fromScale(0,0.82), UDim2.fromScale(1,0.12), Color3.fromRGB(91,166,184))
+            elseif kind == "River" then
+                part("RiverWater", UDim2.fromScale(0,0.08), UDim2.fromScale(1,0.84), Color3.fromRGB(48,139,190))
+                part("RiverShimmer", UDim2.fromScale(0.08,0.25), UDim2.fromScale(0.72,0.07), Color3.fromRGB(160,220,235), 0.15)
+            elseif kind == "Bridge" then
+                part("BridgeDeck", UDim2.fromScale(0,0.18), UDim2.fromScale(1,0.64), Color3.fromRGB(166,157,139))
+                part("BridgeRailTop", UDim2.fromScale(0,0.05), UDim2.fromScale(1,0.10), Color3.fromRGB(75,83,91))
+                part("BridgeRailBottom", UDim2.fromScale(0,0.85), UDim2.fromScale(1,0.10), Color3.fromRGB(75,83,91))
+                for x=0,4 do part("DeckLine", UDim2.new(x/5,0,0.20,0), UDim2.new(0,1,0,holder.AbsoluteSize.Y*0.60), Color3.fromRGB(115,108,98), 0.25) end
+            else
+                local marker = part("LandmarkMarker", UDim2.fromScale(0.12,0.12), UDim2.fromScale(0.76,0.76), Color3.fromRGB(232,177,67))
+                corner(marker, 20)
+                makeLabel(holder, "★", UDim2.fromScale(1,1), UDim2.fromScale(0,0), Color3.fromRGB(60,45,20), 15)
+            end
+            if obj.name and obj.name ~= "" then
+                makeLabel(holder, tostring(obj.name), UDim2.new(1,30,0,14), UDim2.new(0,0,1,0), Color3.fromRGB(245,245,235), 9)
+            end
         end
     end
 end
@@ -273,26 +343,28 @@ end
 local drawing = false
 local lastPoint = nil
 local function addObject(x, y)
-    x = math.clamp(math.floor(x), 0, 1190)
-    y = math.clamp(math.floor(y), 0, 890)
+    x = math.clamp(math.floor(x), 0, (cfg and cfg.canvasWidth or 1200) - 50)
+    y = math.clamp(math.floor(y), 0, (cfg and cfg.canvasHeight or 900) - 50)
     if selectedTool == "Erase" then
         for i = #mapData.objects, 1, -1 do
             local o = mapData.objects[i]
-            if math.abs(o.x - x) < 35 and math.abs(o.y - y) < 35 then
-                table.remove(mapData.objects, i)
-                break
+            if math.abs((o.x or 0) - x) < 45 and math.abs((o.y or 0) - y) < 45 then
+                table.remove(mapData.objects, i); break
             end
         end
     else
         local dims = {
-            Road = {w=54,h=9}, Path = {w=38,h=5},
-            Building = {w=34,h=28}, Area = {w=90,h=65},
-            Landmark = {w=18,h=18}
+            ["Dirt Road"]={w=58,h=22}, ["Paving"]={w=58,h=24}, ["Asphalt"]={w=64,h=28},
+            Building={w=48,h=44}, ["Rice Field"]={w=76,h=58}, River={w=80,h=24},
+            Bridge={w=64,h=34}, Landmark={w=24,h=24}
         }
-        local d = dims[selectedTool] or {w=24,h=12}
-        table.insert(mapData.objects, {
-            kind = selectedTool, x = x, y = y, w = d.w, h = d.h, rotation = 0
-        })
+        local d = dims[selectedTool] or {w=32,h=24}
+        local id = "CM-" .. string.format("%06d", tonumber(mapData.nextObjectId) or 1)
+        mapData.nextObjectId = (tonumber(mapData.nextObjectId) or 1) + 1
+        local obj = {id=id, kind=selectedTool, x=x, y=y, w=d.w, h=d.h, rotation=0,
+            name=selectedTool .. " " .. id, address="COR / " .. id,
+            mapPosition={x=x,y=y}, entrance={x=x+d.w/2,y=y+d.h}}
+        table.insert(mapData.objects, obj)
     end
     renderObjects()
     queueAutosave()
@@ -572,6 +644,69 @@ UserInputService.InputChanged:Connect(function(input)
         local delta = input.Position - bubbleStart
         if math.abs(delta.X) + math.abs(delta.Y) > 6 then moved = true end
         bubble.Position = UDim2.new(bubblePos.X.Scale, bubblePos.X.Offset + delta.X, bubblePos.Y.Scale, bubblePos.Y.Offset + delta.Y)
+    end
+end)
+
+
+-- Compact startup panel shown immediately after executing the script.
+-- The full editor stays hidden until the user chooses to open it.
+main.Visible = false
+
+local launcher = Instance.new("Frame")
+launcher.Name = "CanvasMapsLauncher"
+launcher.Size = UDim2.fromOffset(200, 200)
+launcher.Position = UDim2.new(0, 18, 0.25, 0)
+launcher.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+launcher.BackgroundTransparency = 0.06
+launcher.Parent = gui
+corner(launcher, 12)
+stroke(launcher, 0.2)
+
+local launchHeader = Instance.new("Frame")
+launchHeader.Size = UDim2.new(1, 0, 0, 38)
+launchHeader.BackgroundColor3 = Color3.fromRGB(31, 39, 52)
+launchHeader.Parent = launcher
+corner(launchHeader, 10)
+label(launchHeader, "CANVAS MAPS", UDim2.new(1, -12, 1, 0), UDim2.fromOffset(10, 0), 13)
+
+local launchInfo = label(launcher, "COR WORLD MAP", UDim2.new(1, -20, 0, 22), UDim2.fromOffset(10, 48), 11)
+launchInfo.TextColor3 = Color3.fromRGB(170, 190, 210)
+
+local openEditorButton = button(launcher, "BUKA EDITOR", UDim2.new(1, -20, 0, 36), UDim2.fromOffset(10, 78))
+openEditorButton.BackgroundColor3 = Color3.fromRGB(45, 105, 145)
+local openSettingsButton = button(launcher, "PENGATURAN", UDim2.new(1, -20, 0, 32), UDim2.fromOffset(10, 120))
+local launcherMinimizeButton = button(launcher, "SEMBUNYIKAN", UDim2.new(1, -20, 0, 28), UDim2.fromOffset(10, 158))
+
+openEditorButton.MouseButton1Click:Connect(function()
+    launcher.Visible = false
+    main.Visible = true
+end)
+openSettingsButton.MouseButton1Click:Connect(function()
+    launcher.Visible = false
+    main.Visible = true
+    settingsPanel.Visible = true
+end)
+launcherMinimizeButton.MouseButton1Click:Connect(function()
+    launcher.Visible = false
+    bubble.Visible = true
+end)
+
+-- Drag the compact launcher around the screen.
+local launchDragging, launchStart, launchOrigin = false, nil, nil
+launchHeader.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        launchDragging = true
+        launchStart = input.Position
+        launchOrigin = launcher.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then launchDragging = false end
+        end)
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if launchDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - launchStart
+        launcher.Position = UDim2.new(launchOrigin.X.Scale, launchOrigin.X.Offset + delta.X, launchOrigin.Y.Scale, launchOrigin.Y.Offset + delta.Y)
     end
 end)
 
