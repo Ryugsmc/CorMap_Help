@@ -1,1493 +1,1612 @@
-
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
-local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
 local Player = Players.LocalPlayer
-local GuiParent = (gethui and gethui()) or game:GetService("CoreGui")
+local PlayerGui = Player:WaitForChild("PlayerGui")
 
-local GUI_NAME = "CanvasMaps_Rebuild"
-local old = GuiParent:FindFirstChild(GUI_NAME)
-if old then old:Destroy() end
+local ENV = (getgenv and getgenv()) or _G
+local ROOT = "CanvasMaps"
+local DATA_FILE = ROOT .. "/COR_Map.json"
 
-local C = {
-    bg = Color3.fromRGB(17, 20, 27),
-    panel = Color3.fromRGB(25, 30, 39),
-    panel2 = Color3.fromRGB(34, 40, 52),
-    panel3 = Color3.fromRGB(43, 50, 64),
-    line = Color3.fromRGB(59, 69, 86),
-    accent = Color3.fromRGB(65, 132, 225),
-    accent2 = Color3.fromRGB(42, 103, 190),
-    text = Color3.fromRGB(235, 239, 247),
-    muted = Color3.fromRGB(145, 155, 174),
-    green = Color3.fromRGB(55, 155, 108),
-    red = Color3.fromRGB(185, 65, 70),
-    yellow = Color3.fromRGB(205, 165, 65),
-    map = Color3.fromRGB(48, 62, 54),
-    grid = Color3.fromRGB(65, 82, 70)
-}
+local function safeCall(fn, ...)
+    local ok, result = pcall(fn, ...)
+    if ok then return result end
+end
 
-local function New(class, props, parent)
+local function prepareStorage()
+    if makefolder and isfolder then
+        if not isfolder(ROOT) then
+            pcall(makefolder, ROOT)
+        end
+    end
+end
+
+prepareStorage()
+
+local function defaultMap()
+    return {
+        version = 2,
+        mapId = HttpService:GenerateGUID(false),
+        title = "COR World Map",
+        settings = {
+            length = 1000,
+            width = 1000,
+            height = 100,
+            scale = 1,
+            transparency = 0,
+            area = 1000,
+            movement = "Buttons",
+            zoom = 1,
+            offsetX = 0,
+            offsetY = 0
+        },
+        nextObjectId = 1,
+        objects = {},
+        roadNodes = {},
+        roadEdges = {},
+        slots = {}
+    }
+end
+
+local function clone(value)
+    return HttpService:JSONDecode(HttpService:JSONEncode(value))
+end
+
+local function loadMap()
+    if readfile and isfile and isfile(DATA_FILE) then
+        local raw = safeCall(readfile, DATA_FILE)
+        if raw then
+            local decoded = safeCall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if decoded and type(decoded) == "table" then
+                decoded.version = 2
+                decoded.settings = decoded.settings or defaultMap().settings
+                decoded.objects = decoded.objects or {}
+                decoded.roadNodes = decoded.roadNodes or {}
+                decoded.roadEdges = decoded.roadEdges or {}
+                decoded.slots = decoded.slots or {}
+                decoded.nextObjectId = decoded.nextObjectId or 1
+                return decoded
+            end
+        end
+    end
+    return defaultMap()
+end
+
+local Data = loadMap()
+local Selected = {}
+local ActivePage = "Canvas"
+local ActiveTool = "Select"
+local CurrentCategory = "All"
+local EditingObject = nil
+local ObjectFrames = {}
+local ObjectButtons = {}
+local CanvasDragging = false
+local ObjectDragging = false
+local DragStart = nil
+local DragObject = nil
+local LastSave = 0
+local PreviewMode = false
+local MultiSelectMode = false
+
+local function saveData()
+    if not writefile then return false end
+    local encoded = safeCall(function()
+        return HttpService:JSONEncode(Data)
+    end)
+    if not encoded then return false end
+    local ok = pcall(writefile, DATA_FILE, encoded)
+    LastSave = os.clock()
+    return ok
+end
+
+local function newId()
+    local id = "COR-" .. tostring(Data.nextObjectId)
+    Data.nextObjectId += 1
+    return id
+end
+
+local function findObject(id)
+    for _, object in ipairs(Data.objects) do
+        if object.id == id then
+            return object
+        end
+    end
+end
+
+local function isSelected(id)
+    return Selected[id] == true
+end
+
+local function clearSelection()
+    table.clear(Selected)
+    EditingObject = nil
+end
+
+local function getSelectedObjects()
+    local result = {}
+    for _, object in ipairs(Data.objects) do
+        if Selected[object.id] then
+            table.insert(result, object)
+        end
+    end
+    return result
+end
+
+local function selectObject(id, additive)
+    if not additive then
+        clearSelection()
+    end
+    if Selected[id] then
+        Selected[id] = nil
+    else
+        Selected[id] = true
+    end
+    local list = getSelectedObjects()
+    EditingObject = list[1]
+end
+
+local function make(class, props, parent)
     local obj = Instance.new(class)
-    for k, v in pairs(props or {}) do
-        obj[k] = v
+    for key, value in pairs(props or {}) do
+        pcall(function()
+            obj[key] = value
+        end)
     end
     obj.Parent = parent
     return obj
 end
 
-local function Round(obj, radius)
-    New("UICorner", {CornerRadius = UDim.new(0, radius or 7)}, obj)
+local function corner(parent, radius)
+    return make("UICorner", {
+        CornerRadius = UDim.new(0, radius or 8)
+    }, parent)
 end
 
-local function Border(obj, color, thickness)
-    New("UIStroke", {
-        Color = color or C.line,
-        Thickness = thickness or 1
-    }, obj)
+local function stroke(parent, color, thickness, transparency)
+    return make("UIStroke", {
+        Color = color or Color3.fromRGB(65, 75, 95),
+        Thickness = thickness or 1,
+        Transparency = transparency or 0
+    }, parent)
 end
 
-local function MakeLabel(parent, text, size, pos, align, color, fontSize)
-    return New("TextLabel", {
+local function label(parent, text, size, color)
+    return make("TextLabel", {
         BackgroundTransparency = 1,
-        Size = size,
-        Position = pos,
         Text = text or "",
-        TextColor3 = color or C.text,
+        TextColor3 = color or Color3.fromRGB(230, 235, 245),
+        TextSize = size or 13,
         Font = Enum.Font.Gotham,
-        TextSize = fontSize or 12,
-        TextXAlignment = align or Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        TextWrapped = true
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center
     }, parent)
 end
 
-local function MakeButton(parent, text, size, pos, callback, color)
-    local b = New("TextButton", {
-        Size = size,
-        Position = pos,
-        BackgroundColor3 = color or C.panel2,
+local function button(parent, text, callback, width, height)
+    local b = make("TextButton", {
+        Size = UDim2.fromOffset(width or 90, height or 32),
+        BackgroundColor3 = Color3.fromRGB(39, 48, 65),
+        BorderSizePixel = 0,
         Text = text,
-        TextColor3 = C.text,
-        Font = Enum.Font.GothamMedium,
+        TextColor3 = Color3.fromRGB(235, 240, 250),
         TextSize = 12,
-        AutoButtonColor = true,
-        BorderSizePixel = 0
+        Font = Enum.Font.GothamMedium,
+        AutoButtonColor = true
     }, parent)
-    Round(b, 7)
-    if callback then
-        b.MouseButton1Click:Connect(callback)
-    end
+    corner(b, 7)
+    b.MouseButton1Click:Connect(function()
+        if callback then callback() end
+    end)
     return b
 end
 
-local function MakeBox(parent, title, value, pos, size)
-    local box = New("TextBox", {
-        Size = size or UDim2.new(1, -16, 0, 32),
-        Position = pos,
-        BackgroundColor3 = C.bg,
-        TextColor3 = C.text,
-        PlaceholderColor3 = C.muted,
-        PlaceholderText = title,
-        Text = tostring(value or ""),
-        Font = Enum.Font.Gotham,
+local function textbox(parent, text, width, height)
+    local box = make("TextBox", {
+        Size = UDim2.fromOffset(width or 120, height or 30),
+        BackgroundColor3 = Color3.fromRGB(26, 33, 46),
+        BorderSizePixel = 0,
+        Text = tostring(text or ""),
+        TextColor3 = Color3.fromRGB(240, 245, 255),
+        PlaceholderColor3 = Color3.fromRGB(130, 140, 155),
         TextSize = 12,
-        ClearTextOnFocus = false,
-        BorderSizePixel = 0
+        Font = Enum.Font.Gotham,
+        ClearTextOnFocus = false
     }, parent)
-    Round(box, 6)
-    Border(box)
+    corner(box, 6)
+    stroke(box, Color3.fromRGB(65, 75, 95), 1)
     return box
 end
 
-local function MakePanel(parent, size, pos)
-    local p = New("Frame", {
+local function scroll(parent, size, position)
+    local s = make("ScrollingFrame", {
         Size = size,
-        Position = pos,
-        BackgroundColor3 = C.panel,
-        BorderSizePixel = 0
-    }, parent)
-    Round(p, 9)
-    Border(p)
-    return p
-end
-
-local function MakeScroll(parent, size, pos, direction)
-    local s = New("ScrollingFrame", {
-        Size = size,
-        Position = pos,
+        Position = position,
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 4,
-        ScrollBarImageColor3 = C.muted,
-        ScrollingDirection = direction or Enum.ScrollingDirection.Y,
-        CanvasSize = UDim2.fromOffset(0, 0)
+        ScrollBarImageColor3 = Color3.fromRGB(100, 120, 150),
+        CanvasSize = UDim2.new()
     }, parent)
     return s
 end
 
-local function Copy(value)
-    return HttpService:JSONDecode(HttpService:JSONEncode(value))
-end
-
-local function ClampNumber(value, default, min, max)
-    local n = tonumber(value)
-    if not n then return default end
-    return math.clamp(n, min, max)
-end
-
-local function SafeName(value, fallback)
-    value = tostring(value or "")
-    if value == "" then return fallback end
-    return value
-end
-
-local Palette = {
-    Putih = Color3.fromRGB(230, 230, 230),
-    Merah = Color3.fromRGB(190, 65, 65),
-    Biru = Color3.fromRGB(65, 110, 190),
-    Hijau = Color3.fromRGB(65, 145, 85),
-    Kuning = Color3.fromRGB(210, 185, 65),
-    Abu = Color3.fromRGB(125, 130, 140),
-    Cokelat = Color3.fromRGB(125, 85, 55),
-    Hitam = Color3.fromRGB(35, 35, 38),
-    Tanah = Color3.fromRGB(116, 88, 58),
-    Aspal = Color3.fromRGB(65, 67, 72),
-    Paving = Color3.fromRGB(130, 130, 125),
-    Air = Color3.fromRGB(55, 125, 190),
-    Sawah = Color3.fromRGB(95, 145, 65),
-    Rumput = Color3.fromRGB(75, 125, 65),
-    Pasir = Color3.fromRGB(190, 170, 115)
-}
-
-local Catalog = {
-    {
-        category = "Bentuk Dasar",
-        items = {
-            {name = "Kotak", type = "Shape", shape = "Square", color = "Putih", w = 60, h = 60},
-            {name = "Persegi Panjang", type = "Shape", shape = "Rectangle", color = "Putih", w = 100, h = 60},
-            {name = "Area Bebas", type = "Area", shape = "Rectangle", color = "Rumput", w = 120, h = 100}
-        }
-    },
-    {
-        category = "Jalan Tanah",
-        items = {
-            {name = "Tanah Lurus", type = "Road", shape = "Straight", color = "Tanah", w = 120, h = 28},
-            {name = "Tanah Belok Kiri", type = "Road", shape = "TurnLeft", color = "Tanah", w = 80, h = 80},
-            {name = "Tanah Belok Kanan", type = "Road", shape = "TurnRight", color = "Tanah", w = 80, h = 80}
-        }
-    },
-    {
-        category = "Jalan Paving",
-        items = {
-            {name = "Paving Lurus", type = "Road", shape = "Straight", color = "Paving", w = 120, h = 30},
-            {name = "Paving Belok Kiri", type = "Road", shape = "TurnLeft", color = "Paving", w = 80, h = 80},
-            {name = "Paving Belok Kanan", type = "Road", shape = "TurnRight", color = "Paving", w = 80, h = 80}
-        }
-    },
-    {
-        category = "Jalan Aspal 2 Jalur",
-        items = {
-            {name = "Aspal Lurus 2 Jalur", type = "Road", shape = "DoubleLane", color = "Aspal", w = 140, h = 48},
-            {name = "Aspal Belok Kiri 2 Jalur", type = "Road", shape = "TurnLeft", color = "Aspal", w = 90, h = 90},
-            {name = "Aspal Belok Kanan 2 Jalur", type = "Road", shape = "TurnRight", color = "Aspal", w = 90, h = 90}
-        }
-    },
-    {
-        category = "Rumah",
-        items = {
-            {name = "Rumah Kecil", type = "Building", shape = "Rectangle", color = "Putih", w = 55, h = 45},
-            {name = "Rumah Sederhana", type = "Building", shape = "Rectangle", color = "Cokelat", w = 70, h = 55},
-            {name = "Rumah Besar", type = "Building", shape = "Rectangle", color = "Abu", w = 90, h = 75},
-            {name = "Rumah 2 Lantai", type = "Building", shape = "Rectangle", color = "Putih", w = 85, h = 70},
-            {name = "Perumahan", type = "Building", shape = "Rectangle", color = "Kuning", w = 110, h = 85}
-        }
-    },
-    {
-        category = "Pertokoan",
-        items = {
-            {name = "Warung", type = "Building", shape = "Rectangle", color = "Kuning", w = 55, h = 45},
-            {name = "Toko Kecil", type = "Building", shape = "Rectangle", color = "Putih", w = 70, h = 55},
-            {name = "Ruko", type = "Building", shape = "Rectangle", color = "Abu", w = 85, h = 55},
-            {name = "Minimarket", type = "Building", shape = "Rectangle", color = "Hijau", w = 90, h = 65},
-            {name = "Pasar", type = "Building", shape = "Rectangle", color = "Kuning", w = 130, h = 100},
-            {name = "Mall", type = "Building", shape = "Rectangle", color = "Abu", w = 170, h = 130}
-        }
-    },
-    {
-        category = "Bangunan Umum",
-        items = {
-            {name = "Sekolah", type = "Building", shape = "Rectangle", color = "Kuning", w = 130, h = 95},
-            {name = "Rumah Sakit", type = "Building", shape = "Rectangle", color = "Putih", w = 140, h = 100},
-            {name = "Kantor", type = "Building", shape = "Rectangle", color = "Abu", w = 110, h = 85},
-            {name = "Kantor Desa", type = "Building", shape = "Rectangle", color = "Putih", w = 95, h = 75},
-            {name = "Masjid", type = "Building", shape = "Rectangle", color = "Putih", w = 100, h = 90},
-            {name = "Balai Warga", type = "Building", shape = "Rectangle", color = "Kuning", w = 105, h = 75},
-            {name = "Terminal", type = "Building", shape = "Rectangle", color = "Abu", w = 150, h = 100},
-            {name = "Stasiun", type = "Building", shape = "Rectangle", color = "Abu", w = 150, h = 95},
-            {name = "Pabrik", type = "Building", shape = "Rectangle", color = "Abu", w = 160, h = 120}
-        }
-    },
-    {
-        category = "Lahan",
-        items = {
-            {name = "Sawah", type = "Land", shape = "Rectangle", color = "Sawah", w = 120, h = 90},
-            {name = "Kebun", type = "Land", shape = "Rectangle", color = "Rumput", w = 100, h = 90},
-            {name = "Ladang", type = "Land", shape = "Rectangle", color = "Tanah", w = 110, h = 85},
-            {name = "Lapangan", type = "Land", shape = "Rectangle", color = "Rumput", w = 130, h = 100},
-            {name = "Taman", type = "Land", shape = "Rectangle", color = "Hijau", w = 100, h = 80}
-        }
-    },
-    {
-        category = "Alam",
-        items = {
-            {name = "Sungai", type = "Water", shape = "River", color = "Air", w = 160, h = 45},
-            {name = "Danau", type = "Water", shape = "Rectangle", color = "Air", w = 130, h = 110},
-            {name = "Hutan", type = "Nature", shape = "Rectangle", color = "Hijau", w = 140, h = 120},
-            {name = "Pantai", type = "Nature", shape = "Rectangle", color = "Pasir", w = 150, h = 90}
-        }
-    },
-    {
-        category = "Infrastruktur",
-        items = {
-            {name = "Jembatan Kecil", type = "Bridge", shape = "Rectangle", color = "Cokelat", w = 90, h = 35},
-            {name = "Jembatan Besar", type = "Bridge", shape = "Rectangle", color = "Abu", w = 140, h = 45},
-            {name = "Area Parkir", type = "Infrastructure", shape = "Rectangle", color = "Aspal", w = 120, h = 90},
-            {name = "SPBU", type = "Building", shape = "Rectangle", color = "Merah", w = 110, h = 80},
-            {name = "Halte", type = "Infrastructure", shape = "Rectangle", color = "Biru", w = 55, h = 35}
-        }
-    },
-    {
-        category = "Penanda Lokasi",
-        items = {
-            {name = "Landmark", type = "Landmark", shape = "Square", color = "Kuning", w = 45, h = 45},
-            {name = "Titik Lokasi", type = "Marker", shape = "Square", color = "Merah", w = 24, h = 24},
-            {name = "Area Khusus", type = "Area", shape = "Rectangle", color = "Biru", w = 100, h = 100}
-        }
-    }
-}
-
-local Data = {
-    version = 2,
-    schema = "CLARITY_MAPS_OBJECTS",
-    title = "COR World Map",
-    mapId = "COR-" .. tostring(os.time()),
-    settings = {
-        length = 1000,
-        width = 1000,
-        height = 100,
-        scale = 1,
-        transparency = 0,
-        area = 1200,
-        movement = "Buttons",
-        grid = true,
-        snap = false,
-        snapSize = 10,
-        zoom = 1
-    },
-    objects = {},
-    slots = {},
-    nextObjectId = 1,
-    selectedSlot = "Main"
-}
-
-local function NormalizeObject(obj, index)
-    obj.id = obj.id or ("OBJ-" .. string.format("%06d", index))
-    obj.name = obj.name or obj.address and obj.address.name or "Objek"
-    obj.type = obj.type or "Shape"
-    obj.shape = obj.shape or "Rectangle"
-    obj.position = obj.position or {x = 0, y = 0, z = 0}
-    obj.size = obj.size or {length = 60, width = 40, height = 10}
-    obj.rotation = obj.rotation or {x = 0, y = 0, z = 0}
-    obj.appearance = obj.appearance or {color = "Putih", transparency = 0}
-    obj.address = obj.address or {category = obj.type, name = obj.name}
-    obj.metadata = obj.metadata or {}
-    obj.position.x = tonumber(obj.position.x) or 0
-    obj.position.y = tonumber(obj.position.y) or 0
-    obj.position.z = tonumber(obj.position.z) or 0
-    obj.size.length = tonumber(obj.size.length) or 60
-    obj.size.width = tonumber(obj.size.width) or 40
-    obj.size.height = tonumber(obj.size.height) or 10
-    obj.rotation.z = tonumber(obj.rotation.z) or 0
-    return obj
-end
-
-local function NormalizeData(input)
-    if type(input) ~= "table" then return end
-    if type(input.objects) ~= "table" then input.objects = {} end
-    input.settings = input.settings or {}
-    input.slots = input.slots or {}
-    input.nextObjectId = input.nextObjectId or input.nextId or (#input.objects + 1)
-    input.mapId = input.mapId or ("COR-" .. tostring(os.time()))
-    input.title = input.title or "COR World Map"
-    for i, obj in ipairs(input.objects) do
-        NormalizeObject(obj, i)
-    end
-    for k, v in pairs(Data.settings) do
-        if input.settings[k] == nil then
-            input.settings[k] = v
-        end
-    end
-    return input
-end
-
-local function SaveFile()
-    if not writefile then return false end
-    local ok = pcall(function()
-        if makefolder then
-            if not isfolder or not isfolder("CanvasMaps") then
-                makefolder("CanvasMaps")
-            end
-            if not isfolder or not isfolder("CanvasMaps/Slots") then
-                makefolder("CanvasMaps/Slots")
-            end
-        end
-        writefile("CanvasMaps/COR_Map.json", HttpService:JSONEncode(Data))
-    end)
-    return ok
-end
-
-local function LoadFile()
-    if not readfile or not isfile then return end
-    local ok, result = pcall(function()
-        if isfile("CanvasMaps/COR_Map.json") then
-            return HttpService:JSONDecode(readfile("CanvasMaps/COR_Map.json"))
-        end
-    end)
-    if ok and type(result) == "table" then
-        Data = NormalizeData(result) or Data
-    end
-end
-
-LoadFile()
-
-local Selected = {}
-local Frames = {}
-local CurrentTool = "Select"
-local CurrentCatalogItem
-local CurrentPage = "Canvas"
-local ObjectCounter = 0
-local Dirty = false
-local MainVisible = false
-local Zoom = tonumber(Data.settings.zoom) or 1
-local CanvasSize = tonumber(Data.settings.area) or 1200
-local GridEnabled = Data.settings.grid ~= false
-local SnapEnabled = Data.settings.snap == true
-local DraggingObject = nil
-local DragStart = nil
-local DragOrigin = nil
-local MainDragging = false
-local MainDragStart
-local MainOrigin
-local AnalogVector = Vector2.zero
-
-local Screen = New("ScreenGui", {
-    Name = GUI_NAME,
+local Screen = make("ScreenGui", {
+    Name = "CanvasMapsV2",
     ResetOnSpawn = false,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-}, GuiParent)
+}, safeCall(function()
+    return gethui()
+end) or PlayerGui)
 
-local Bubble = MakeButton(Screen, "CM", UDim2.fromOffset(48, 48), UDim2.new(0, 18, 0.5, -24), nil, C.accent)
+local Bubble = button(Screen, "CM", function()
+    Main.Visible = not Main.Visible
+end, 48, 48)
+Bubble.Position = UDim2.new(0, 18, 0.5, -24)
+Bubble.BackgroundColor3 = Color3.fromRGB(35, 105, 180)
 Bubble.TextSize = 15
-Round(Bubble, 24)
-Border(Bubble, Color3.fromRGB(110, 170, 255), 1)
+corner(Bubble, 24)
 
-local Main = New("Frame", {
-    Size = UDim2.fromOffset(900, 590),
-    Position = UDim2.new(0.5, -450, 0.5, -295),
-    BackgroundColor3 = C.bg,
+local Main = make("Frame", {
+    Name = "MainPanel",
+    Size = UDim2.new(0, 780, 0, 540),
+    Position = UDim2.new(0.5, -390, 0.5, -270),
+    BackgroundColor3 = Color3.fromRGB(18, 23, 33),
     BorderSizePixel = 0,
-    Visible = false,
-    ClipsDescendants = true
+    Visible = false
 }, Screen)
-Round(Main, 12)
-Border(Main, C.line, 1)
+corner(Main, 12)
+stroke(Main, Color3.fromRGB(65, 85, 115), 1)
 
-local Header = New("Frame", {
-    Size = UDim2.new(1, 0, 0, 44),
-    BackgroundColor3 = C.panel,
+local Header = make("Frame", {
+    Size = UDim2.new(1, 0, 0, 42),
+    BackgroundColor3 = Color3.fromRGB(25, 33, 47),
     BorderSizePixel = 0
 }, Main)
-Round(Header, 12)
-
-MakeLabel(Header, "CANVAS MAPS", UDim2.new(1, -150, 1, 0), UDim2.fromOffset(15, 0), nil, C.text, 14)
-MakeLabel(Header, "COR WORLD EDITOR", UDim2.fromOffset(180, 24), UDim2.new(1, -280, 0, 10), nil, C.muted, 9)
-
-local Minimize = MakeButton(Header, "−", UDim2.fromOffset(34, 30), UDim2.new(1, -78, 0, 7), nil)
-local Close = MakeButton(Header, "×", UDim2.fromOffset(34, 30), UDim2.new(1, -39, 0, 7), nil, C.red)
-
-local Nav = MakeScroll(Main, UDim2.new(1, -16, 0, 40), UDim2.fromOffset(8, 49), Enum.ScrollingDirection.X)
-local NavLayout = New("UIListLayout", {
-    FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 6),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, Nav)
-
-local Content = New("Frame", {
-    Size = UDim2.new(1, -16, 1, -100),
-    Position = UDim2.fromOffset(8, 94),
-    BackgroundTransparency = 1
-}, Main)
-
-local Pages = {}
-local NavButtons = {}
-
-local function CreatePage(name)
-    local p = New("Frame", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        Visible = false
-    }, Content)
-    Pages[name] = p
-    return p
-end
-
-local CanvasPage = CreatePage("Canvas")
-local SettingPage = CreatePage("Setting")
-local PreviewPage = CreatePage("Preview")
-local SlotPage = CreatePage("Slot")
-
-local function ShowPage(name)
-    CurrentPage = name
-    for n, p in pairs(Pages) do
-        p.Visible = n == name
-    end
-    for n, b in pairs(NavButtons) do
-        b.BackgroundColor3 = n == name and C.accent or C.panel2
-    end
-    if name == "Preview" then
-        task.defer(function()
-            if _G.CanvasMapsRenderPreview then
-                _G.CanvasMapsRenderPreview()
-            end
-        end)
-    elseif name == "Slot" then
-        if _G.CanvasMapsRefreshSlots then
-            _G.CanvasMapsRefreshSlots()
-        end
-    end
-end
-
-for _, name in ipairs({"Canvas", "Setting", "Preview", "Slot"}) do
-    local b = MakeButton(Nav, name, UDim2.fromOffset(115, 31), UDim2.fromOffset(0, 4), function()
-        ShowPage(name)
-    end)
-    NavButtons[name] = b
-end
-
-local ToolPanel = MakePanel(CanvasPage, UDim2.new(0, 145, 1, 0), UDim2.fromOffset(0, 0))
-local ToolScroll = MakeScroll(ToolPanel, UDim2.new(1, -8, 1, -8), UDim2.fromOffset(4, 4))
-local ToolLayout = New("UIListLayout", {
-    Padding = UDim.new(0, 5),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, ToolScroll)
-
-local Workspace = MakePanel(CanvasPage, UDim2.new(1, -153, 1, 0), UDim2.fromOffset(153, 0))
-local CanvasScroll = MakeScroll(Workspace, UDim2.new(1, -12, 1, -12), UDim2.fromOffset(6, 6))
-CanvasScroll.BackgroundColor3 = C.map
-CanvasScroll.BackgroundTransparency = 0
-CanvasScroll.ClipsDescendants = true
-
-local MapSurface = New("Frame", {
-    Size = UDim2.fromOffset(CanvasSize, CanvasSize),
-    BackgroundColor3 = C.map,
-    BorderSizePixel = 0
-}, CanvasScroll)
-
-local GridLines = New("Frame", {
-    Size = UDim2.fromScale(1, 1),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ZIndex = 1
-}, MapSurface)
-
-local function DrawGrid()
-    GridLines:ClearAllChildren()
-    GridLines.Visible = GridEnabled
-    if not GridEnabled then return end
-    local step = 50
-    for x = 0, CanvasSize, step do
-        New("Frame", {
-            Size = UDim2.new(0, 1, 1, 0),
-            Position = UDim2.fromOffset(x, 0),
-            BackgroundColor3 = C.grid,
-            BackgroundTransparency = 0.55,
-            BorderSizePixel = 0
-        }, GridLines)
-    end
-    for y = 0, CanvasSize, step do
-        New("Frame", {
-            Size = UDim2.new(1, 0, 0, 1),
-            Position = UDim2.fromOffset(0, y),
-            BackgroundColor3 = C.grid,
-            BackgroundTransparency = 0.55,
-            BorderSizePixel = 0
-        }, GridLines)
-    end
-end
-
-local ObjectListPanel = MakePanel(CanvasPage, UDim2.fromOffset(235, 330), UDim2.new(1, -241, 0, 8))
-ObjectListPanel.Visible = false
-ObjectListPanel.ZIndex = 10
-MakeLabel(ObjectListPanel, "DAFTAR OBJEK", UDim2.new(1, -45, 0, 34), UDim2.fromOffset(10, 0), nil, C.text, 12)
-MakeButton(ObjectListPanel, "×", UDim2.fromOffset(28, 26), UDim2.new(1, -34, 0, 4), function()
-    ObjectListPanel.Visible = false
-end, C.red)
-
-local ObjectSearch = MakeBox(ObjectListPanel, "Cari objek...", "", UDim2.fromOffset(8, 38), UDim2.new(1, -16, 0, 30))
-local ObjectScroll = MakeScroll(ObjectListPanel, UDim2.new(1, -12, 1, -122), UDim2.fromOffset(6, 74))
-local ObjectListLayout = New("UIListLayout", {
-    Padding = UDim.new(0, 4),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, ObjectScroll)
-
-local SelectionCount = MakeLabel(ObjectListPanel, "0 objek dipilih", UDim2.new(1, -16, 0, 20), UDim2.new(0, 8, 1, -43), nil, C.muted, 10)
-local DataButton = MakeButton(ObjectListPanel, "DATA OBJEK TERPILIH", UDim2.new(1, -16, 0, 30), UDim2.new(0, 8, 1, -34), nil, C.accent)
-DataButton.Visible = false
-
-local DataPanel = MakePanel(CanvasPage, UDim2.fromOffset(260, 465), UDim2.new(1, -266, 0, 8))
-DataPanel.Visible = false
-DataPanel.ZIndex = 15
-MakeLabel(DataPanel, "EDITOR DATA OBJEK", UDim2.new(1, -40, 0, 34), UDim2.fromOffset(10, 0), nil, C.text, 12)
-MakeButton(DataPanel, "×", UDim2.fromOffset(28, 26), UDim2.new(1, -34, 0, 4), function()
-    DataPanel.Visible = false
-end, C.red)
-
-local DataScroll = MakeScroll(DataPanel, UDim2.new(1, -10, 1, -82), UDim2.fromOffset(5, 38))
-local DataFields = {}
-local DataFieldOrder = {
-    {"Nama", "name"},
-    {"Kategori", "type"},
-    {"Alamat", "address"},
-    {"Panjang", "length"},
-    {"Lebar", "width"},
-    {"Tinggi", "height"},
-    {"Warna", "color"},
-    {"Transparansi", "transparency"},
-    {"Rotasi", "rotation"}
-}
-
-local dataY = 0
-for _, item in ipairs(DataFieldOrder) do
-    MakeLabel(DataScroll, item[1], UDim2.new(1, -12, 0, 17), UDim2.fromOffset(6, dataY), nil, C.muted, 10)
-    DataFields[item[2]] = MakeBox(DataScroll, item[1], "", UDim2.fromOffset(6, dataY + 18), UDim2.new(1, -12, 0, 29))
-    dataY += 51
-end
-DataScroll.CanvasSize = UDim2.fromOffset(0, dataY + 4)
-
-local ApplyData = MakeButton(DataPanel, "TERAPKAN PERUBAHAN", UDim2.new(1, -16, 0, 32), UDim2.new(0, 8, 1, -38), nil, C.green)
-
-local CatalogPanel = MakePanel(CanvasPage, UDim2.fromOffset(245, 430), UDim2.fromOffset(150, 8))
-CatalogPanel.Visible = false
-CatalogPanel.ZIndex = 12
-MakeLabel(CatalogPanel, "KATALOG OBJEK", UDim2.new(1, -40, 0, 34), UDim2.fromOffset(10, 0), nil, C.text, 12)
-MakeButton(CatalogPanel, "×", UDim2.fromOffset(28, 26), UDim2.new(1, -34, 0, 4), function()
-    CatalogPanel.Visible = false
-end, C.red)
-
-local CatalogSearch = MakeBox(CatalogPanel, "Cari jenis objek...", "", UDim2.fromOffset(8, 38), UDim2.new(1, -16, 0, 30))
-local CatalogScroll = MakeScroll(CatalogPanel, UDim2.new(1, -10, 1, -78), UDim2.fromOffset(5, 74))
-
-local function FindObject(id)
-    for _, obj in ipairs(Data.objects) do
-        if obj.id == id then return obj end
-    end
-end
-
-local function SelectedCount()
-    local count = 0
-    for id in pairs(Selected) do
-        if FindObject(id) then count += 1 end
-    end
-    return count
-end
-
-local function SelectedArray()
-    local result = {}
-    for id in pairs(Selected) do
-        local obj = FindObject(id)
-        if obj then table.insert(result, obj) end
-    end
-    return result
-end
-
-local function GetColor(name)
-    return Palette[name] or Palette.Putih
-end
-
-local function Snap(value)
-    if not SnapEnabled then return value end
-    local step = tonumber(Data.settings.snapSize) or 10
-    return math.floor(value / step + 0.5) * step
-end
-
-local function MarkDirty()
-    Dirty = true
-end
-
-local function UpdateSelectionVisuals()
-    local count = SelectedCount()
-    SelectionCount.Text = tostring(count) .. " objek dipilih"
-    DataButton.Visible = count > 0
-    for id, frame in pairs(Frames) do
-        if Selected[id] then
-            frame.BorderSizePixel = 3
-            frame.BorderColor3 = C.accent
-        else
-            frame.BorderSizePixel = 1
-            frame.BorderColor3 = Color3.fromRGB(25, 25, 25)
-        end
-    end
-end
-
-local function SelectObject(id, additive)
-    if not additive then
-        Selected = {}
-    end
-    if additive and Selected[id] then
-        Selected[id] = nil
-    else
-        Selected[id] = true
-    end
-    UpdateSelectionVisuals()
-    if _G.CanvasMapsRefreshObjectList then
-        _G.CanvasMapsRefreshObjectList()
-    end
-end
-
-local function CreateObjectFrame(obj, parent, scale)
-    scale = scale or 1
-    local frame = New("TextButton", {
-        Name = obj.id,
-        Size = UDim2.fromOffset(obj.size.length * scale, obj.size.width * scale),
-        Position = UDim2.fromOffset(obj.position.x * scale, obj.position.y * scale),
-        BackgroundColor3 = GetColor(obj.appearance.color),
-        BackgroundTransparency = tonumber(obj.appearance.transparency) or 0,
-        BorderSizePixel = 1,
-        BorderColor3 = Color3.fromRGB(25, 25, 25),
-        Text = obj.name or obj.address.name or obj.type,
-        TextColor3 = Color3.fromRGB(20, 20, 20),
-        TextSize = math.clamp(10 * scale, 7, 13),
-        Font = Enum.Font.GothamMedium,
-        TextWrapped = true,
-        Rotation = obj.rotation.z or 0,
-        ZIndex = 3,
-        AutoButtonColor = false
-    }, parent)
-    Round(frame, 2)
-    return frame
-end
-
-local function RenderObject(obj)
-    if Frames[obj.id] then
-        Frames[obj.id]:Destroy()
-        Frames[obj.id] = nil
-    end
-    local frame = CreateObjectFrame(obj, MapSurface, Zoom)
-    Frames[obj.id] = frame
-
-    frame.MouseButton1Click:Connect(function()
-        local additive = UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl)
-        SelectObject(obj.id, additive)
-    end)
-
-    frame.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            DraggingObject = obj.id
-            DragStart = input.Position
-            DragOrigin = Vector2.new(obj.position.x, obj.position.y)
-            local additive = UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl)
-            if not Selected[obj.id] then
-                SelectObject(obj.id, additive)
-            end
-        end
-    end)
-
-    UpdateSelectionVisuals()
-end
-
-local function RenderAll()
-    for _, frame in pairs(Frames) do
-        frame:Destroy()
-    end
-    Frames = {}
-    for _, obj in ipairs(Data.objects) do
-        NormalizeObject(obj, 1)
-        RenderObject(obj)
-    end
-    DrawGrid()
-    MarkDirty()
-end
-
-local function RefreshObjectList()
-    for _, child in ipairs(ObjectScroll:GetChildren()) do
-        if child:IsA("TextButton") then child:Destroy() end
-    end
-    local query = string.lower(ObjectSearch.Text or "")
-    local order = 0
-    for _, obj in ipairs(Data.objects) do
-        local text = string.lower((obj.name or "") .. " " .. (obj.id or "") .. " " .. (obj.type or "") .. " " .. (obj.address.name or ""))
-        if query == "" or string.find(text, query, 1, true) then
-            order += 1
-            local title = obj.name or obj.address.name or obj.type
-            local b = MakeButton(ObjectScroll, obj.id .. "  |  " .. title, UDim2.new(1, -5, 0, 30), UDim2.fromOffset(0, 0), function()
-                SelectObject(obj.id, true)
-            end, Selected[obj.id] and C.accent or C.panel2)
-            b.LayoutOrder = order
-        end
-    end
-    ObjectScroll.CanvasSize = UDim2.fromOffset(0, order * 34)
-    UpdateSelectionVisuals()
-end
-
-_G.CanvasMapsRefreshObjectList = RefreshObjectList
-ObjectSearch:GetPropertyChangedSignal("Text"):Connect(RefreshObjectList)
-
-local function CreateNewObject(item)
-    local id = "OBJ-" .. string.format("%06d", Data.nextObjectId)
-    Data.nextObjectId += 1
-    local center = CanvasScroll.CanvasPosition
-    local x = Snap(math.max(0, center.X / Zoom + 80))
-    local y = Snap(math.max(0, center.Y / Zoom + 80))
-    local obj = {
-        id = id,
-        name = item.name,
-        type = item.type,
-        shape = item.shape,
-        address = {
-            category = item.type,
-            name = item.name
-        },
-        position = {x = x, y = y, z = 0},
-        size = {
-            length = item.w or 60,
-            width = item.h or 40,
-            height = 10
-        },
-        rotation = {x = 0, y = 0, z = 0},
-        appearance = {
-            color = item.color or "Putih",
-            transparency = 0
-        },
-        metadata = {
-            source = "CanvasMaps",
-            createdAt = os.time()
-        }
-    }
-    table.insert(Data.objects, obj)
-    Selected = {[id] = true}
-    RenderObject(obj)
-    RefreshObjectList()
-    MarkDirty()
-end
-
-local function RefreshCatalog()
-    for _, child in ipairs(CatalogScroll:GetChildren()) do
-        if child:IsA("TextButton") or child:IsA("TextLabel") or child:IsA("Frame") then
-            child:Destroy()
-        end
-    end
-    local query = string.lower(CatalogSearch.Text or "")
-    local y = 0
-    for _, group in ipairs(Catalog) do
-        local matching = {}
-        for _, item in ipairs(group.items) do
-            if query == "" or string.find(string.lower(item.name), query, 1, true) or string.find(string.lower(group.category), query, 1, true) then
-                table.insert(matching, item)
-            end
-        end
-        if #matching > 0 then
-            MakeLabel(CatalogScroll, group.category, UDim2.new(1, -10, 0, 22), UDim2.fromOffset(5, y), nil, C.accent, 11)
-            y += 25
-            for _, item in ipairs(matching) do
-                local b = MakeButton(CatalogScroll, item.name, UDim2.new(1, -10, 0, 31), UDim2.fromOffset(5, y), function()
-                    CreateNewObject(item)
-                    CatalogPanel.Visible = false
-                end)
-                b.TextXAlignment = Enum.TextXAlignment.Left
-                b.Text = "   " .. item.name
-                y += 35
-            end
-            y += 5
-        end
-    end
-    CatalogScroll.CanvasSize = UDim2.fromOffset(0, y + 10)
-end
-
-CatalogSearch:GetPropertyChangedSignal("Text"):Connect(RefreshCatalog)
-RefreshCatalog()
-
-local function ToolButton(name, callback, color)
-    local b = MakeButton(ToolScroll, name, UDim2.new(1, -4, 0, 34), UDim2.fromOffset(0, 0), callback, color)
-    b.LayoutOrder = #ToolScroll:GetChildren()
-    return b
-end
-
-ToolButton("Objek", function()
-    CatalogPanel.Visible = not CatalogPanel.Visible
-    ObjectListPanel.Visible = false
-    DataPanel.Visible = false
-    RefreshCatalog()
-end, C.accent)
-
-ToolButton("Pilih / Geser", function()
-    CurrentTool = "Select"
-end)
-
-ToolButton("Hapus Objek", function()
-    local remaining = {}
-    for _, obj in ipairs(Data.objects) do
-        if not Selected[obj.id] then
-            table.insert(remaining, obj)
-        else
-            if Frames[obj.id] then
-                Frames[obj.id]:Destroy()
-                Frames[obj.id] = nil
-            end
-        end
-    end
-    Data.objects = remaining
-    Selected = {}
-    RefreshObjectList()
-    UpdateSelectionVisuals()
-    MarkDirty()
-end, C.red)
-
-ToolButton("Reset Canvas", function()
-    Data.objects = {}
-    Selected = {}
-    RenderAll()
-    RefreshObjectList()
-end, C.red)
-
-ToolButton("List Objek", function()
-    ObjectListPanel.Visible = not ObjectListPanel.Visible
-    CatalogPanel.Visible = false
-    DataPanel.Visible = false
-    RefreshObjectList()
-end)
-
-ToolButton("Data Objek", function()
-    if SelectedCount() > 0 then
-        DataPanel.Visible = not DataPanel.Visible
-        CatalogPanel.Visible = false
-        ObjectListPanel.Visible = true
-        RefreshObjectList()
-    end
-end, C.accent)
-
-ToolButton("Rotasi +15°", function()
-    for _, obj in ipairs(SelectedArray()) do
-        obj.rotation.z = ((obj.rotation.z or 0) + 15) % 360
-        RenderObject(obj)
-    end
-    MarkDirty()
-end)
-
-ToolButton("Rotasi -15°", function()
-    for _, obj in ipairs(SelectedArray()) do
-        obj.rotation.z = ((obj.rotation.z or 0) - 15) % 360
-        RenderObject(obj)
-    end
-    MarkDirty()
-end)
-
-ToolButton("Duplikat", function()
-    local originals = SelectedArray()
-    Selected = {}
-    for _, original in ipairs(originals) do
-        local copy = Copy(original)
-        copy.id = "OBJ-" .. string.format("%06d", Data.nextObjectId)
-        Data.nextObjectId += 1
-        copy.position.x += 25
-        copy.position.y += 25
-        copy.metadata = copy.metadata or {}
-        copy.metadata.createdAt = os.time()
-        table.insert(Data.objects, copy)
-        Selected[copy.id] = true
-        RenderObject(copy)
-    end
-    RefreshObjectList()
-    MarkDirty()
-end)
-
-ToolButton("Naik Layer", function()
-    for _, obj in ipairs(SelectedArray()) do
-        obj.metadata.layer = (tonumber(obj.metadata.layer) or 0) + 1
-    end
-    MarkDirty()
-end)
-
-ToolButton("Turun Layer", function()
-    for _, obj in ipairs(SelectedArray()) do
-        obj.metadata.layer = (tonumber(obj.metadata.layer) or 0) - 1
-    end
-    MarkDirty()
-end)
-
-ToolButton("Save", function()
-    SaveFile()
-    Dirty = false
-end, C.green)
-
-ToolButton("Save Slot", function()
-    local index = 1
-    while Data.slots["Slot " .. index] do
-        index += 1
-    end
-    Data.slots["Slot " .. index] = {
-        title = Data.title,
-        mapId = Data.mapId,
-        settings = Copy(Data.settings),
-        objects = Copy(Data.objects),
-        nextObjectId = Data.nextObjectId,
-        savedAt = os.time()
-    }
-    SaveFile()
-    if _G.CanvasMapsRefreshSlots then
-        _G.CanvasMapsRefreshSlots()
-    end
-end, C.green)
-
-ToolButton("Zoom +", function()
-    Zoom = math.clamp(Zoom + 0.1, 0.3, 3)
-    Data.settings.zoom = Zoom
-    MapSurface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    for _, obj in ipairs(Data.objects) do RenderObject(obj) end
-end)
-
-ToolButton("Zoom -", function()
-    Zoom = math.clamp(Zoom - 0.1, 0.3, 3)
-    Data.settings.zoom = Zoom
-    MapSurface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    for _, obj in ipairs(Data.objects) do RenderObject(obj) end
-end)
-
-ToolButton("Grid On / Off", function()
-    GridEnabled = not GridEnabled
-    Data.settings.grid = GridEnabled
-    DrawGrid()
-end)
-
-ToolButton("Snap On / Off", function()
-    SnapEnabled = not SnapEnabled
-    Data.settings.snap = SnapEnabled
-end)
-
-local MovePanel = MakePanel(CanvasPage, UDim2.fromOffset(142, 112), UDim2.new(0, 5, 1, -117))
-MovePanel.ZIndex = 6
-MakeLabel(MovePanel, "PERGERAKAN", UDim2.new(1, -10, 0, 20), UDim2.fromOffset(6, 2), nil, C.muted, 9)
-
-local function MoveSelected(dx, dy)
-    for _, obj in ipairs(SelectedArray()) do
-        obj.position.x = math.max(0, obj.position.x + dx)
-        obj.position.y = math.max(0, obj.position.y + dy)
-        RenderObject(obj)
-    end
-    MarkDirty()
-end
-
-MakeButton(MovePanel, "▲", UDim2.fromOffset(38, 27), UDim2.fromOffset(52, 25), function()
-    MoveSelected(0, -10)
-end)
-MakeButton(MovePanel, "▼", UDim2.fromOffset(38, 27), UDim2.fromOffset(52, 81), function()
-    MoveSelected(0, 10)
-end)
-MakeButton(MovePanel, "◀", UDim2.fromOffset(38, 27), UDim2.fromOffset(10, 53), function()
-    MoveSelected(-10, 0)
-end)
-MakeButton(MovePanel, "▶", UDim2.fromOffset(38, 27), UDim2.fromOffset(94, 53), function()
-    MoveSelected(10, 0)
-end)
-
-local AnalogPanel = MakePanel(CanvasPage, UDim2.fromOffset(142, 150), UDim2.new(0, 5, 1, -267))
-AnalogPanel.Visible = false
-AnalogPanel.ZIndex = 7
-MakeLabel(AnalogPanel, "ANALOG CONTROL", UDim2.new(1, -10, 0, 22), UDim2.fromOffset(6, 2), nil, C.muted, 9)
-
-local AnalogBase = New("Frame", {
-    Size = UDim2.fromOffset(100, 100),
-    Position = UDim2.fromOffset(21, 34),
-    BackgroundColor3 = C.panel3,
-    BorderSizePixel = 0,
-    Active = true
-}, AnalogPanel)
-Round(AnalogBase, 50)
-Border(AnalogBase)
-
-local AnalogKnob = New("Frame", {
-    Size = UDim2.fromOffset(38, 38),
-    Position = UDim2.fromOffset(31, 31),
-    BackgroundColor3 = C.accent,
-    BorderSizePixel = 0,
-    Active = true
-}, AnalogBase)
-Round(AnalogKnob, 50)
-
-local AnalogDragging = false
-local function SetAnalog(input)
-    local center = Vector2.new(50, 50)
-    local localPos = Vector2.new(input.Position.X - AnalogBase.AbsolutePosition.X, input.Position.Y - AnalogBase.AbsolutePosition.Y)
-    local delta = localPos - center
-    if delta.Magnitude > 30 then
-        delta = delta.Unit * 30
-    end
-    AnalogVector = Vector2.new(delta.X / 30, delta.Y / 30)
-    AnalogKnob.Position = UDim2.fromOffset(31 + delta.X, 31 + delta.Y)
-end
-
-AnalogBase.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        AnalogDragging = true
-        SetAnalog(input)
-    end
-end)
-
-UIS.InputChanged:Connect(function(input)
-    if AnalogDragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
-        SetAnalog(input)
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        AnalogDragging = false
-        AnalogVector = Vector2.zero
-        AnalogKnob.Position = UDim2.fromOffset(31, 31)
-    end
-end)
-
-DataButton.MouseButton1Click:Connect(function()
-    local list = SelectedArray()
-    if #list == 0 then return end
-    local first = list[1]
-    DataFields.name.Text = first.name or ""
-    DataFields.type.Text = first.type or ""
-    DataFields.address.Text = first.address.name or ""
-    DataFields.length.Text = tostring(first.size.length)
-    DataFields.width.Text = tostring(first.size.width)
-    DataFields.height.Text = tostring(first.size.height)
-    DataFields.color.Text = first.appearance.color or "Putih"
-    DataFields.transparency.Text = tostring(first.appearance.transparency or 0)
-    DataFields.rotation.Text = tostring(first.rotation.z or 0)
-    DataPanel.Visible = true
-end)
-
-ApplyData.MouseButton1Click:Connect(function()
-    local targets = SelectedArray()
-    if #targets == 0 then return end
-    local name = DataFields.name.Text
-    local typ = DataFields.type.Text
-    local address = DataFields.address.Text
-    local length = tonumber(DataFields.length.Text)
-    local width = tonumber(DataFields.width.Text)
-    local height = tonumber(DataFields.height.Text)
-    local color = DataFields.color.Text
-    local transparency = tonumber(DataFields.transparency.Text)
-    local rotation = tonumber(DataFields.rotation.Text)
-
-    for _, obj in ipairs(targets) do
-        if name ~= "" then obj.name = name end
-        if typ ~= "" then obj.type = typ end
-        if address ~= "" then
-            obj.address.name = address
-            obj.name = name ~= "" and name or address
-        end
-        if length then obj.size.length = math.clamp(length, 1, 4000) end
-        if width then obj.size.width = math.clamp(width, 1, 4000) end
-        if height then obj.size.height = math.clamp(height, 0, 1000) end
-        if Palette[color] then obj.appearance.color = color end
-        if transparency then obj.appearance.transparency = math.clamp(transparency, 0, 1) end
-        if rotation then obj.rotation.z = rotation % 360 end
-        obj.address.category = obj.type
-        RenderObject(obj)
-    end
-    RefreshObjectList()
-    MarkDirty()
-end)
-
-local function SettingRow(parent, title, key, y)
-    MakeLabel(parent, title, UDim2.fromOffset(180, 30), UDim2.fromOffset(12, y), nil, C.text, 11)
-    local box = MakeBox(parent, title, Data.settings[key], UDim2.fromOffset(195, y), UDim2.fromOffset(180, 30))
-    box.FocusLost:Connect(function()
-        local value = tonumber(box.Text)
-        if value then
-            Data.settings[key] = value
-            MarkDirty()
-        else
-            box.Text = tostring(Data.settings[key])
-        end
-    end)
-    return box
-end
-
-MakeLabel(SettingPage, "PENGATURAN PETA", UDim2.new(1, 0, 0, 32), UDim2.fromOffset(10, 2), nil, C.text, 14)
-SettingRow(SettingPage, "Panjang peta", "length", 43)
-SettingRow(SettingPage, "Lebar peta", "width", 81)
-SettingRow(SettingPage, "Tinggi peta", "height", 119)
-SettingRow(SettingPage, "Skala peta", "scale", 157)
-SettingRow(SettingPage, "Transparansi", "transparency", 195)
-SettingRow(SettingPage, "Luas kanvas", "area", 233)
-SettingRow(SettingPage, "Ukuran Snap", "snapSize", 271)
-
-MakeLabel(SettingPage, "Mode Pergerakan", UDim2.fromOffset(180, 30), UDim2.fromOffset(12, 316), nil, C.text, 11)
-local MovementButton
-MovementButton = MakeButton(SettingPage, Data.settings.movement, UDim2.fromOffset(180, 32), UDim2.fromOffset(195, 315), function()
-    Data.settings.movement = Data.settings.movement == "Buttons" and "Analog" or "Buttons"
-    MovementButton.Text = Data.settings.movement
-    MovePanel.Visible = Data.settings.movement == "Buttons"
-    AnalogPanel.Visible = Data.settings.movement == "Analog"
-    MarkDirty()
-end, C.accent)
-
-local ApplySettings = MakeButton(SettingPage, "TERAPKAN SETTING", UDim2.fromOffset(180, 34), UDim2.fromOffset(12, 365), function()
-    CanvasSize = math.clamp(tonumber(Data.settings.area) or 1200, 300, 4000)
-    MapSurface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    CanvasScroll.CanvasSize = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    DrawGrid()
-    MarkDirty()
-end, C.green)
-
-local GridButton = MakeButton(SettingPage, "Grid: ON", UDim2.fromOffset(120, 32), UDim2.fromOffset(205, 365), function()
-    GridEnabled = not GridEnabled
-    Data.settings.grid = GridEnabled
-    GridButton.Text = GridEnabled and "Grid: ON" or "Grid: OFF"
-    DrawGrid()
-    MarkDirty()
-end)
-
-local SnapButton = MakeButton(SettingPage, "Snap: OFF", UDim2.fromOffset(120, 32), UDim2.fromOffset(335, 365), function()
-    SnapEnabled = not SnapEnabled
-    Data.settings.snap = SnapEnabled
-    SnapButton.Text = SnapEnabled and "Snap: ON" or "Snap: OFF"
-    MarkDirty()
-end)
-
-local function CreatePreview()
-    local previewPanel = MakePanel(PreviewPage, UDim2.new(1, -16, 1, -50), UDim2.fromOffset(8, 42))
-    local previewScroll = MakeScroll(previewPanel, UDim2.new(1, -12, 1, -12), UDim2.fromOffset(6, 6))
-    previewScroll.BackgroundColor3 = C.map
-    previewScroll.BackgroundTransparency = 0
-    local surface = New("Frame", {
-        Size = UDim2.fromOffset(CanvasSize, CanvasSize),
-        BackgroundColor3 = C.map,
-        BorderSizePixel = 0
-    }, previewScroll)
-    local function Refresh()
-        surface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-        previewScroll.CanvasSize = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-        surface:ClearAllChildren()
-        for _, obj in ipairs(Data.objects) do
-            local frame = CreateObjectFrame(obj, surface, Zoom)
-            frame.Active = false
-            frame.Selectable = false
-        end
-    end
-    return Refresh
-end
-
-MakeLabel(PreviewPage, "PREVIEW PETA", UDim2.new(1, -160, 0, 30), UDim2.fromOffset(8, 4), nil, C.text, 14)
-local RefreshPreview = CreatePreview()
-_G.CanvasMapsRenderPreview = RefreshPreview
-
-MakeButton(PreviewPage, "PERBARUI", UDim2.fromOffset(130, 30), UDim2.new(1, -138, 0, 4), RefreshPreview, C.accent)
-
-MakeLabel(SlotPage, "SLOT PENYIMPANAN", UDim2.new(1, -10, 0, 30), UDim2.fromOffset(8, 2), nil, C.text, 14)
-local SlotScroll = MakeScroll(SlotPage, UDim2.new(1, -16, 1, -105), UDim2.fromOffset(8, 42))
-local SlotLayout = New("UIListLayout", {
-    Padding = UDim.new(0, 6),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, SlotScroll)
-
-local SlotNameBox = MakeBox(SlotPage, "Nama slot baru", "", UDim2.fromOffset(8, 0), UDim2.fromOffset(210, 32))
-local SlotStatus = MakeLabel(SlotPage, "Penyimpanan lokal", UDim2.fromOffset(200, 28), UDim2.new(1, -208, 1, -34), nil, C.muted, 10)
-
-local function SaveSlot(name)
-    name = SafeName(name, "Slot " .. tostring(os.time()))
-    Data.slots[name] = {
-        title = Data.title,
-        mapId = Data.mapId,
-        settings = Copy(Data.settings),
-        objects = Copy(Data.objects),
-        nextObjectId = Data.nextObjectId,
-        savedAt = os.time()
-    }
-    Data.selectedSlot = name
-    SaveFile()
-    return name
-end
-
-local function LoadSlot(name)
-    local slot = Data.slots[name]
-    if type(slot) ~= "table" then return false end
-    Data.title = slot.title or Data.title
-    Data.mapId = slot.mapId or Data.mapId
-    Data.settings = slot.settings or Data.settings
-    Data.objects = slot.objects or {}
-    Data.nextObjectId = slot.nextObjectId or (#Data.objects + 1)
-    Data.selectedSlot = name
-    Data.settings = Data.settings or {}
-    NormalizeData(Data)
-    Selected = {}
-    Zoom = tonumber(Data.settings.zoom) or 1
-    CanvasSize = tonumber(Data.settings.area) or 1200
-    MapSurface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    CanvasScroll.CanvasSize = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    RenderAll()
-    RefreshObjectList()
-    RefreshPreview()
-    SaveFile()
-    return true
-end
-
-local function RefreshSlots()
-    for _, child in ipairs(SlotScroll:GetChildren()) do
-        if child:IsA("Frame") then child:Destroy() end
-    end
-    local names = {}
-    for name in pairs(Data.slots) do
-        table.insert(names, name)
-    end
-    table.sort(names)
-    local y = 0
-    for _, name in ipairs(names) do
-        local slot = Data.slots[name]
-        local row = MakePanel(SlotScroll, UDim2.new(1, -8, 0, 58), UDim2.fromOffset(4, y))
-        MakeLabel(row, name, UDim2.new(1, -230, 0, 24), UDim2.fromOffset(9, 3), nil, C.text, 11)
-        MakeLabel(row, tostring(#(slot.objects or {})) .. " objek", UDim2.new(1, -230, 0, 20), UDim2.fromOffset(9, 29), nil, C.muted, 9)
-        MakeButton(row, "MUAT", UDim2.fromOffset(55, 30), UDim2.new(1, -180, 0, 14), function()
-            LoadSlot(name)
-        end, C.accent)
-        MakeButton(row, "TIMPA", UDim2.fromOffset(55, 30), UDim2.new(1, -120, 0, 14), function()
-            SaveSlot(name)
-            RefreshSlots()
-        end, C.green)
-        MakeButton(row, "HAPUS", UDim2.fromOffset(55, 30), UDim2.new(1, -60, 0, 14), function()
-            Data.slots[name] = nil
-            SaveFile()
-            RefreshSlots()
-        end, C.red)
-        y += 64
-    end
-    SlotScroll.CanvasSize = UDim2.fromOffset(0, y)
-    SlotStatus.Text = tostring(#names) .. " slot tersimpan"
-end
-
-_G.CanvasMapsRefreshSlots = RefreshSlots
-
-MakeButton(SlotPage, "SIMPAN SLOT BARU", UDim2.fromOffset(150, 32), UDim2.fromOffset(225, 0), function()
-    local name = SafeName(SlotNameBox.Text, "Slot " .. tostring(os.time()))
-    if Data.slots[name] then
-        name = name .. " " .. tostring(os.time())
-    end
-    SaveSlot(name)
-    SlotNameBox.Text = ""
-    RefreshSlots()
-end, C.green)
-
-MakeButton(SlotPage, "EXPORT JSON", UDim2.fromOffset(120, 32), UDim2.fromOffset(382, 0), function()
-    local encoded = HttpService:JSONEncode(Data)
-    if setclipboard then
-        pcall(setclipboard, encoded)
-        SlotStatus.Text = "JSON disalin ke clipboard"
-    else
-        SlotStatus.Text = "Clipboard tidak tersedia"
-    end
-end, C.accent)
-
-MakeButton(SlotPage, "IMPORT JSON", UDim2.fromOffset(120, 32), UDim2.fromOffset(508, 0), function()
-    if not getclipboard then
-        SlotStatus.Text = "Clipboard tidak tersedia"
-        return
-    end
-    local ok, imported = pcall(function()
-        return HttpService:JSONDecode(getclipboard())
-    end)
-    if ok and type(imported) == "table" and type(imported.objects) == "table" then
-        Data = NormalizeData(imported)
-        Selected = {}
-        CanvasSize = tonumber(Data.settings.area) or 1200
-        Zoom = tonumber(Data.settings.zoom) or 1
-        MapSurface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-        CanvasScroll.CanvasSize = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-        RenderAll()
-        RefreshObjectList()
-        RefreshSlots()
-        RefreshPreview()
-        SaveFile()
-        SlotStatus.Text = "Import berhasil"
-    else
-        SlotStatus.Text = "JSON tidak valid"
-    end
-end, C.accent)
-
-local function SaveExportFile()
-    if not writefile then return end
-    pcall(function()
-        if makefolder and (not isfolder or not isfolder("CanvasMaps")) then
-            makefolder("CanvasMaps")
-        end
-        writefile("CanvasMaps/ClarityMaps_Export.json", HttpService:JSONEncode({
-            schema = "CLARITY_MAPS_OBJECTS",
-            version = 1,
-            mapId = Data.mapId,
-            title = Data.title,
-            settings = Data.settings,
-            objects = Data.objects,
-            exportedAt = os.time()
-        }))
-    end)
-end
-
-MakeButton(SlotPage, "EXPORT CLARITY MAPS", UDim2.fromOffset(170, 32), UDim2.fromOffset(634, 0), function()
-    SaveExportFile()
-    local payload = HttpService:JSONEncode({
-        schema = "CLARITY_MAPS_OBJECTS",
-        version = 1,
-        mapId = Data.mapId,
-        title = Data.title,
-        settings = Data.settings,
-        objects = Data.objects,
-        exportedAt = os.time()
-    })
-    if setclipboard then
-        pcall(setclipboard, payload)
-    end
-    SlotStatus.Text = "Data ekspor Clarity Maps dibuat"
-end, C.green)
-
-local function UpdateDrag(input)
-    if not DraggingObject or not DragStart or not DragOrigin then return end
-    local delta = input.Position - DragStart
-    local dx = delta.X / Zoom
-    local dy = delta.Y / Zoom
-    local target = FindObject(DraggingObject)
-    if not target then return end
-    local newX = Snap(math.max(0, DragOrigin.X + dx))
-    local newY = Snap(math.max(0, DragOrigin.Y + dy))
-    local shiftX = newX - target.position.x
-    local shiftY = newY - target.position.y
-    if Selected[DraggingObject] then
-        for _, obj in ipairs(SelectedArray()) do
-            obj.position.x = math.max(0, obj.position.x + shiftX)
-            obj.position.y = math.max(0, obj.position.y + shiftY)
-            local frame = Frames[obj.id]
-            if frame then
-                frame.Position = UDim2.fromOffset(obj.position.x * Zoom, obj.position.y * Zoom)
-            end
-        end
-    else
-        target.position.x = newX
-        target.position.y = newY
-        local frame = Frames[target.id]
-        if frame then
-            frame.Position = UDim2.fromOffset(newX * Zoom, newY * Zoom)
-        end
-    end
-    MarkDirty()
-end
-
-UIS.InputChanged:Connect(function(input)
-    if DraggingObject and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        UpdateDrag(input)
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        if DraggingObject then
-            DraggingObject = nil
-            DragStart = nil
-            DragOrigin = nil
-            RefreshObjectList()
-        end
-    end
-end)
+corner(Header, 12)
+
+label(Header, "CANVAS MAPS  /  COR WORLD EDITOR", 14).Position = UDim2.fromOffset(14, 0)
+local Minimize = button(Header, "−", function()
+    Main.Visible = false
+    Bubble.Visible = true
+end, 32, 28)
+Minimize.Position = UDim2.new(1, -76, 0, 7)
+
+local Close = button(Header, "X", function()
+    saveData()
+    Screen:Destroy()
+end, 32, 28)
+Close.Position = UDim2.new(1, -38, 0, 7)
+Close.BackgroundColor3 = Color3.fromRGB(130, 48, 55)
+
+local draggingHeader = false
+local headerDragStart
+local panelStart
 
 Header.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        MainDragging = true
-        MainDragStart = input.Position
-        MainOrigin = Main.Position
+        draggingHeader = true
+        headerDragStart = input.Position
+        panelStart = Main.Position
     end
 end)
 
 UIS.InputChanged:Connect(function(input)
-    if MainDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - MainDragStart
+    if draggingHeader and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - headerDragStart
         Main.Position = UDim2.new(
-            MainOrigin.X.Scale,
-            MainOrigin.X.Offset + delta.X,
-            MainOrigin.Y.Scale,
-            MainOrigin.Y.Offset + delta.Y
+            panelStart.X.Scale,
+            panelStart.X.Offset + delta.X,
+            panelStart.Y.Scale,
+            panelStart.Y.Offset + delta.Y
         )
     end
 end)
 
 UIS.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        MainDragging = false
+        draggingHeader = false
     end
 end)
 
-Bubble.MouseButton1Click:Connect(function()
-    Main.Visible = not Main.Visible
-    MainVisible = Main.Visible
-    Bubble.Visible = not Main.Visible
-end)
+local Tabs = make("ScrollingFrame", {
+    Size = UDim2.new(1, -20, 0, 38),
+    Position = UDim2.fromOffset(10, 48),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollingDirection = Enum.ScrollingDirection.X,
+    CanvasSize = UDim2.fromOffset(500, 0)
+}, Main)
 
-Minimize.MouseButton1Click:Connect(function()
-    Main.Visible = false
-    Bubble.Visible = true
-    MainVisible = false
-end)
+local TabLayout = make("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 7),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, Tabs)
 
-Close.MouseButton1Click:Connect(function()
-    Main.Visible = false
-    Bubble.Visible = true
-    MainVisible = false
-end)
+local Content = make("Frame", {
+    Size = UDim2.new(1, -20, 1, -98),
+    Position = UDim2.fromOffset(10, 90),
+    BackgroundTransparency = 1
+}, Main)
 
-local function SyncMovementMode()
-    local analog = Data.settings.movement == "Analog"
-    MovePanel.Visible = not analog
-    AnalogPanel.Visible = analog
+local Pages = {}
+local TabButtons = {}
+
+for _, name in ipairs({"Canvas", "Setting", "Preview", "Slot"}) do
+    local page = make("Frame", {
+        Name = name,
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Visible = name == "Canvas"
+    }, Content)
+    Pages[name] = page
+    local tab = button(Tabs, name, function()
+        ActivePage = name
+        for pageName, frame in pairs(Pages) do
+            frame.Visible = pageName == name
+        end
+        for tabName, b in pairs(TabButtons) do
+            b.BackgroundColor3 = tabName == name and Color3.fromRGB(40, 105, 170) or Color3.fromRGB(39, 48, 65)
+        end
+    end, 105, 31)
+    TabButtons[name] = tab
 end
 
-local lastAnalogMove = 0
-RunService.RenderStepped:Connect(function(dt)
-    if not Main.Visible then return end
-    if Data.settings.movement == "Analog" and AnalogVector.Magnitude > 0.1 then
-        lastAnalogMove += dt
-        if lastAnalogMove >= 0.05 then
-            lastAnalogMove = 0
-            MoveSelected(AnalogVector.X * 5, AnalogVector.Y * 5)
-        end
+local function setPage(name)
+    ActivePage = name
+    for pageName, frame in pairs(Pages) do
+        frame.Visible = pageName == name
     end
-end)
-
-task.spawn(function()
-    while Screen.Parent do
-        task.wait(5)
-        if Dirty then
-            SaveFile()
-            Dirty = false
-        end
+    for tabName, b in pairs(TabButtons) do
+        b.BackgroundColor3 = tabName == name and Color3.fromRGB(40, 105, 170) or Color3.fromRGB(39, 48, 65)
     end
-end)
-
-local function UpdateCanvasFromSettings()
-    CanvasSize = math.clamp(tonumber(Data.settings.area) or 1200, 300, 4000)
-    Zoom = math.clamp(tonumber(Data.settings.zoom) or 1, 0.3, 3)
-    MapSurface.Size = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    CanvasScroll.CanvasSize = UDim2.fromOffset(CanvasSize * Zoom, CanvasSize * Zoom)
-    DrawGrid()
 end
 
-UpdateCanvasFromSettings()
-SyncMovementMode()
-RenderAll()
-RefreshObjectList()
-RefreshSlots()
-RefreshPreview()
-ShowPage("Canvas")
+local CanvasPage = Pages.Canvas
+local Toolbar = make("Frame", {
+    Size = UDim2.new(1, 0, 0, 38),
+    BackgroundTransparency = 1
+}, CanvasPage)
+
+local Canvas = make("Frame", {
+    Size = UDim2.new(1, -190, 1, -90),
+    Position = UDim2.fromOffset(0, 43),
+    BackgroundColor3 = Color3.fromRGB(30, 38, 51),
+    BorderSizePixel = 0,
+    ClipsDescendants = true
+}, CanvasPage)
+corner(Canvas, 8)
+stroke(Canvas, Color3.fromRGB(70, 85, 110), 1)
+
+local Grid = make("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    ZIndex = 1
+}, Canvas)
+
+local GridLines = {}
+
+local function drawGrid()
+    for _, item in ipairs(GridLines) do
+        item:Destroy()
+    end
+    table.clear(GridLines)
+    local spacing = math.max(20, math.floor(40 * Data.settings.zoom))
+    for x = 0, Canvas.AbsoluteSize.X, spacing do
+        local line = make("Frame", {
+            Position = UDim2.fromOffset(x, 0),
+            Size = UDim2.new(0, 1, 1, 0),
+            BackgroundColor3 = Color3.fromRGB(48, 59, 76),
+            BorderSizePixel = 0,
+            ZIndex = 1
+        }, Grid)
+        table.insert(GridLines, line)
+    end
+    for y = 0, Canvas.AbsoluteSize.Y, spacing do
+        local line = make("Frame", {
+            Position = UDim2.fromOffset(0, y),
+            Size = UDim2.new(1, 0, 0, 1),
+            BackgroundColor3 = Color3.fromRGB(48, 59, 76),
+            BorderSizePixel = 0,
+            ZIndex = 1
+        }, Grid)
+        table.insert(GridLines, line)
+    end
+end
+
+local ObjectLayer = make("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    ZIndex = 2
+}, Canvas)
+
+local Side = make("Frame", {
+    Size = UDim2.new(0, 180, 1, -43),
+    Position = UDim2.new(1, -180, 0, 43),
+    BackgroundColor3 = Color3.fromRGB(24, 31, 44),
+    BorderSizePixel = 0
+}, CanvasPage)
+corner(Side, 8)
+
+label(Side, "OBJECT MANAGER", 12).Position = UDim2.fromOffset(10, 7)
+
+local ToolRow = scroll(Side, UDim2.new(1, -12, 0, 62), UDim2.fromOffset(6, 30))
+ToolRow.ScrollingDirection = Enum.ScrollingDirection.X
+local ToolLayout = make("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 5)
+}, ToolRow)
+
+local ObjectList = scroll(Side, UDim2.new(1, -12, 1, -142), UDim2.fromOffset(6, 100))
+local ObjectListLayout = make("UIListLayout", {
+    Padding = UDim.new(0, 4),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, ObjectList)
+
+local function objectColor(object)
+    if object.color then
+        local c = object.color
+        if type(c) == "table" then
+            return Color3.fromRGB(
+                math.clamp(tonumber(c[1]) or 180, 0, 255),
+                math.clamp(tonumber(c[2]) or 180, 0, 255),
+                math.clamp(tonumber(c[3]) or 180, 0, 255)
+            )
+        end
+    end
+    local colors = {
+        road = Color3.fromRGB(80, 85, 92),
+        building = Color3.fromRGB(190, 150, 110),
+        field = Color3.fromRGB(100, 155, 75),
+        water = Color3.fromRGB(55, 125, 190),
+        bridge = Color3.fromRGB(145, 125, 100),
+        landmark = Color3.fromRGB(180, 170, 100)
+    }
+    return colors[object.category] or Color3.fromRGB(160, 165, 175)
+end
+
+local function objectPosition(object)
+    local zoom = Data.settings.zoom or 1
+    return Vector2.new(
+        (tonumber(object.x) or 0) * zoom + (Data.settings.offsetX or 0),
+        (tonumber(object.y) or 0) * zoom + (Data.settings.offsetY or 0)
+    )
+end
+
+local function objectSize(object)
+    local zoom = Data.settings.zoom or 1
+    return Vector2.new(
+        math.max(6, (tonumber(object.width) or 40) * zoom),
+        math.max(6, (tonumber(object.height) or 40) * zoom)
+    )
+end
+
+local function clearObjectFrames()
+    for _, frame in pairs(ObjectFrames) do
+        frame:Destroy()
+    end
+    table.clear(ObjectFrames)
+end
+
+local function refreshObjectList()
+    for _, child in ipairs(ObjectList:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    for index, object in ipairs(Data.objects) do
+        local selected = isSelected(object.id)
+        local item = button(ObjectList, (selected and "✓ " or "") .. object.name .. "  [" .. object.id .. "]", function()
+            selectObject(object.id, MultiSelectMode)
+            refreshAll()
+        end, 155, 29)
+        item.TextXAlignment = Enum.TextXAlignment.Left
+        item.BackgroundColor3 = selected and Color3.fromRGB(45, 100, 155) or Color3.fromRGB(36, 45, 60)
+        item.LayoutOrder = index
+    end
+    ObjectList.CanvasSize = UDim2.fromOffset(0, #Data.objects * 33)
+end
+
+local function startObjectDrag(object, input)
+    if ActiveTool ~= "Select" then return end
+    if not isSelected(object.id) then
+        selectObject(object.id, MultiSelectMode)
+    end
+    ObjectDragging = true
+    DragObject = object
+    DragStart = {
+        pointer = input.Position,
+        positions = {}
+    }
+    for _, selected in ipairs(getSelectedObjects()) do
+        DragStart.positions[selected.id] = {
+            x = selected.x,
+            y = selected.y
+        }
+    end
+end
+
+local function renderObject(object)
+    local pos = objectPosition(object)
+    local size = objectSize(object)
+    local selected = isSelected(object.id)
+    local frame = make("Frame", {
+        Name = object.id,
+        Position = UDim2.fromOffset(pos.X, pos.Y),
+        Size = UDim2.fromOffset(size.X, size.Y),
+        BackgroundColor3 = objectColor(object),
+        BackgroundTransparency = math.clamp(tonumber(object.transparency) or 0, 0, 1),
+        BorderSizePixel = 0,
+        Rotation = tonumber(object.rotation) or 0,
+        ZIndex = 3 + (tonumber(object.layer) or 0)
+    }, ObjectLayer)
+    ObjectFrames[object.id] = frame
+    corner(frame, object.category == "road" and 2 or 4)
+    if selected then
+        stroke(frame, Color3.fromRGB(70, 190, 255), 2)
+    end
+    if object.shape == "turn-left" or object.shape == "turn-right" then
+        local segment = make("Frame", {
+            Size = UDim2.new(0.35, 0, 1, 0),
+            Position = UDim2.new(0.65, 0, 0, 0),
+            BackgroundColor3 = objectColor(object),
+            BorderSizePixel = 0,
+            ZIndex = frame.ZIndex + 1
+        }, frame)
+        corner(segment, 2)
+    end
+    local text = make("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = object.shortName or "",
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextSize = 9,
+        Font = Enum.Font.GothamBold,
+        TextWrapped = true,
+        ZIndex = frame.ZIndex + 2
+    }, frame)
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            startObjectDrag(object, input)
+        end
+    end)
+end
+
+local function renderCanvas()
+    clearObjectFrames()
+    drawGrid()
+    for _, object in ipairs(Data.objects) do
+        renderObject(object)
+    end
+end
+
+local function refreshAll()
+    renderCanvas()
+    refreshObjectList()
+end
+
+local Catalog = {
+    {
+        name = "Jalan Tanah Lurus",
+        shortName = "TANAH",
+        category = "road",
+        shape = "straight",
+        width = 100,
+        height = 24,
+        color = {115, 95, 70}
+    },
+    {
+        name = "Jalan Tanah Belok Kiri",
+        shortName = "T-KIRI",
+        category = "road",
+        shape = "turn-left",
+        width = 75,
+        height = 75,
+        color = {115, 95, 70}
+    },
+    {
+        name = "Jalan Tanah Belok Kanan",
+        shortName = "T-KANAN",
+        category = "road",
+        shape = "turn-right",
+        width = 75,
+        height = 75,
+        color = {115, 95, 70}
+    },
+    {
+        name = "Paving Lurus",
+        shortName = "PAVING",
+        category = "road",
+        shape = "straight",
+        width = 100,
+        height = 26,
+        color = {155, 155, 150}
+    },
+    {
+        name = "Paving Belok Kiri",
+        shortName = "P-KIRI",
+        category = "road",
+        shape = "turn-left",
+        width = 75,
+        height = 75,
+        color = {155, 155, 150}
+    },
+    {
+        name = "Paving Belok Kanan",
+        shortName = "P-KANAN",
+        category = "road",
+        shape = "turn-right",
+        width = 75,
+        height = 75,
+        color = {155, 155, 150}
+    },
+    {
+        name = "Aspal Dua Jalur",
+        shortName = "ASPAL",
+        category = "road",
+        shape = "straight",
+        width = 120,
+        height = 36,
+        color = {55, 58, 65}
+    },
+    {
+        name = "Aspal Belok Kiri",
+        shortName = "A-KIRI",
+        category = "road",
+        shape = "turn-left",
+        width = 85,
+        height = 85,
+        color = {55, 58, 65}
+    },
+    {
+        name = "Aspal Belok Kanan",
+        shortName = "A-KANAN",
+        category = "road",
+        shape = "turn-right",
+        width = 85,
+        height = 85,
+        color = {55, 58, 65}
+    },
+    {
+        name = "Rumah Kecil",
+        shortName = "RUMAH",
+        category = "building",
+        addressType = "Rumah",
+        width = 48,
+        height = 42,
+        color = {190, 145, 105}
+    },
+    {
+        name = "Rumah Besar",
+        shortName = "R-BESAR",
+        category = "building",
+        addressType = "Rumah",
+        width = 70,
+        height = 60,
+        color = {180, 135, 100}
+    },
+    {
+        name = "Toko",
+        shortName = "TOKO",
+        category = "building",
+        addressType = "Toko",
+        width = 55,
+        height = 45,
+        color = {100, 155, 190}
+    },
+    {
+        name = "Pasar",
+        shortName = "PASAR",
+        category = "building",
+        addressType = "Pasar",
+        width = 90,
+        height = 65,
+        color = {175, 135, 90}
+    },
+    {
+        name = "Sekolah",
+        shortName = "SEKOLAH",
+        category = "building",
+        addressType = "Sekolah",
+        width = 100,
+        height = 75,
+        color = {190, 170, 115}
+    },
+    {
+        name = "Rumah Sakit",
+        shortName = "RS",
+        category = "building",
+        addressType = "Rumah Sakit",
+        width = 105,
+        height = 80,
+        color = {210, 210, 215}
+    },
+    {
+        name = "Kantor",
+        shortName = "KANTOR",
+        category = "building",
+        addressType = "Kantor",
+        width = 80,
+        height = 65,
+        color = {120, 145, 175}
+    },
+    {
+        name = "Masjid",
+        shortName = "MASJID",
+        category = "building",
+        addressType = "Tempat Ibadah",
+        width = 75,
+        height = 65,
+        color = {105, 165, 135}
+    },
+    {
+        name = "Gudang",
+        shortName = "GUDANG",
+        category = "building",
+        addressType = "Gudang",
+        width = 85,
+        height = 60,
+        color = {135, 125, 110}
+    },
+    {
+        name = "Sawah",
+        shortName = "SAWAH",
+        category = "field",
+        addressType = "Sawah",
+        width = 120,
+        height = 90,
+        color = {90, 145, 75}
+    },
+    {
+        name = "Kebun",
+        shortName = "KEBUN",
+        category = "field",
+        addressType = "Kebun",
+        width = 100,
+        height = 80,
+        color = {65, 125, 65}
+    },
+    {
+        name = "Sungai",
+        shortName = "SUNGAI",
+        category = "water",
+        addressType = "Sungai",
+        width = 150,
+        height = 32,
+        color = {55, 130, 190}
+    },
+    {
+        name = "Danau",
+        shortName = "DANAU",
+        category = "water",
+        addressType = "Danau",
+        width = 115,
+        height = 90,
+        color = {45, 120, 185}
+    },
+    {
+        name = "Jembatan",
+        shortName = "JEMBATAN",
+        category = "bridge",
+        addressType = "Jembatan",
+        width = 100,
+        height = 35,
+        color = {145, 125, 100}
+    },
+    {
+        name = "Landmark",
+        shortName = "LANDMARK",
+        category = "landmark",
+        addressType = "Landmark",
+        width = 50,
+        height = 50,
+        color = {190, 170, 70}
+    },
+    {
+        name = "Taman",
+        shortName = "TAMAN",
+        category = "field",
+        addressType = "Taman",
+        width = 90,
+        height = 75,
+        color = {65, 145, 85}
+    },
+    {
+        name = "Parkiran",
+        shortName = "PARKIR",
+        category = "landmark",
+        addressType = "Parkiran",
+        width = 100,
+        height = 65,
+        color = {110, 115, 125}
+    }
+}
+
+local function addObject(template)
+    local object = clone(template)
+    object.id = newId()
+    object.name = template.name
+    object.x = 80
+    object.y = 80
+    object.rotation = 0
+    object.layer = 1
+    object.transparency = Data.settings.transparency or 0
+    object.address = {
+        type = template.addressType or template.name,
+        name = template.name,
+        description = "",
+        code = object.id
+    }
+    object.width = template.width or 40
+    object.height = template.height or 40
+    object.depth = 10
+    table.insert(Data.objects, object)
+    clearSelection()
+    Selected[object.id] = true
+    EditingObject = object
+    saveData()
+    refreshAll()
+end
+
+local function deleteSelected()
+    local keep = {}
+    for _, object in ipairs(Data.objects) do
+        if not Selected[object.id] then
+            table.insert(keep, object)
+        end
+    end
+    Data.objects = keep
+    clearSelection()
+    saveData()
+    refreshAll()
+end
+
+local function duplicateSelected()
+    local originals = getSelectedObjects()
+    clearSelection()
+    for _, object in ipairs(originals) do
+        local copy = clone(object)
+        copy.id = newId()
+        copy.x += 30
+        copy.y += 30
+        table.insert(Data.objects, copy)
+        Selected[copy.id] = true
+    end
+    EditingObject = getSelectedObjects()[1]
+    saveData()
+    refreshAll()
+end
+
+local function moveSelected(dx, dy)
+    for _, object in ipairs(getSelectedObjects()) do
+        object.x += dx
+        object.y += dy
+    end
+    saveData()
+    refreshAll()
+end
+
+local function rotateSelected(degrees)
+    for _, object in ipairs(getSelectedObjects()) do
+        object.rotation = ((object.rotation or 0) + degrees) % 360
+    end
+    saveData()
+    refreshAll()
+end
+
+local function buildToolbar()
+    local actions = {
+        {"Objek", function()
+            setPage("Canvas")
+            CatalogPanel.Visible = not CatalogPanel.Visible
+        end},
+        {"Select", function()
+            ActiveTool = "Select"
+        end},
+        {"Multi", function()
+            MultiSelectMode = not MultiSelectMode
+            MultiButton.BackgroundColor3 = MultiSelectMode and Color3.fromRGB(45, 115, 170) or Color3.fromRGB(39, 48, 65)
+        end},
+        {"Hapus", deleteSelected},
+        {"Duplikat", duplicateSelected},
+        {"Reset", function()
+            if #Data.objects == 0 then return end
+            Data.objects = {}
+            clearSelection()
+            saveData()
+            refreshAll()
+        end},
+        {"Putar 90°", function()
+            rotateSelected(90)
+        end},
+        {"Simpan", function()
+            saveData()
+        end}
+    }
+    for _, action in ipairs(actions) do
+        local b = button(Toolbar, action[1], action[2], 82, 32)
+        b.Parent = Toolbar
+    end
+end
+
+local MultiButton = button(Toolbar, "Multi", function()
+    MultiSelectMode = not MultiSelectMode
+    MultiButton.BackgroundColor3 = MultiSelectMode and Color3.fromRGB(45, 115, 170) or Color3.fromRGB(39, 48, 65)
+end, 65, 32)
+MultiButton.Position = UDim2.fromOffset(0, 0)
+
+local CatalogPanel = make("Frame", {
+    Size = UDim2.new(0, 260, 1, -43),
+    Position = UDim2.fromOffset(0, 43),
+    BackgroundColor3 = Color3.fromRGB(22, 29, 42),
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 20
+}, CanvasPage)
+corner(CatalogPanel, 8)
+stroke(CatalogPanel, Color3.fromRGB(75, 90, 115), 1)
+
+label(CatalogPanel, "KATALOG OBJEK", 13).Position = UDim2.fromOffset(10, 7)
+
+local CategoryScroll = scroll(CatalogPanel, UDim2.new(1, -12, 0, 34), UDim2.fromOffset(6, 30))
+CategoryScroll.ScrollingDirection = Enum.ScrollingDirection.X
+local CategoryLayout = make("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 4)
+}, CategoryScroll)
+
+local CatalogList = scroll(CatalogPanel, UDim2.new(1, -12, 1, -74), UDim2.fromOffset(6, 68))
+local CatalogLayout = make("UIListLayout", {
+    Padding = UDim.new(0, 4)
+}, CatalogList)
+
+local function refreshCatalog()
+    for _, child in ipairs(CatalogList:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    local count = 0
+    for _, item in ipairs(Catalog) do
+        if CurrentCategory == "All" or item.category == CurrentCategory then
+            count += 1
+            local b = button(CatalogList, item.name, function()
+                addObject(item)
+            end, 230, 32)
+            b.TextXAlignment = Enum.TextXAlignment.Left
+            b.LayoutOrder = count
+        end
+    end
+    CatalogList.CanvasSize = UDim2.fromOffset(0, count * 36)
+end
+
+for _, category in ipairs({
+    {"Semua", "All"},
+    {"Jalan", "road"},
+    {"Bangunan", "building"},
+    {"Lahan", "field"},
+    {"Air", "water"},
+    {"Jembatan", "bridge"},
+    {"Lainnya", "landmark"}
+}) do
+    local b = button(CategoryScroll, category[1], function()
+        CurrentCategory = category[2]
+        refreshCatalog()
+    end, 72, 28)
+end
+
+refreshCatalog()
+
+local Movement = make("Frame", {
+    Size = UDim2.new(1, -190, 0, 42),
+    Position = UDim2.new(0, 0, 1, -43),
+    BackgroundTransparency = 1
+}, CanvasPage)
+
+local function movementButton(text, x, y, dx, dy)
+    local b = button(Movement, text, function()
+        moveSelected(dx, dy)
+    end, 35, 30)
+    b.Position = UDim2.fromOffset(x, y)
+    return b
+end
+
+movementButton("↑", 42, 0, 0, -10)
+movementButton("↓", 42, 0, 0, 10).Position = UDim2.fromOffset(42, 0)
+movementButton("←", 4, 0, -10, 0)
+movementButton("→", 80, 0, 10, 0)
+
+local function makeField(parent, title, value, y, callback)
+    local l = label(parent, title, 11)
+    l.Position = UDim2.fromOffset(10, y)
+    l.Size = UDim2.fromOffset(110, 28)
+    local box = textbox(parent, value, 120, 27)
+    box.Position = UDim2.fromOffset(125, y)
+    box.FocusLost:Connect(function()
+        local n = tonumber(box.Text)
+        if n and callback then callback(n) end
+    end)
+    return box
+end
+
+local SettingPage = Pages.Setting
+local SettingPanel = make("Frame", {
+    Size = UDim2.new(1, 0, 1, 0),
+    BackgroundColor3 = Color3.fromRGB(24, 31, 44),
+    BorderSizePixel = 0
+}, SettingPage)
+corner(SettingPanel, 8)
+
+label(SettingPanel, "PENGATURAN PETA", 14).Position = UDim2.fromOffset(12, 8)
+
+makeField(SettingPanel, "Panjang peta", Data.settings.length, 42, function(v)
+    Data.settings.length = math.max(1, v)
+    saveData()
+end)
+
+makeField(SettingPanel, "Lebar peta", Data.settings.width, 76, function(v)
+    Data.settings.width = math.max(1, v)
+    saveData()
+end)
+
+makeField(SettingPanel, "Tinggi peta", Data.settings.height, 110, function(v)
+    Data.settings.height = math.max(1, v)
+    saveData()
+end)
+
+makeField(SettingPanel, "Skala editor", Data.settings.scale, 144, function(v)
+    Data.settings.scale = math.max(0.1, v)
+    Data.settings.zoom = math.clamp(v, 0.2, 3)
+    refreshAll()
+    saveData()
+end)
+
+makeField(SettingPanel, "Luas peta", Data.settings.area, 178, function(v)
+    Data.settings.area = math.max(1, v)
+    saveData()
+end)
+
+makeField(SettingPanel, "Transparansi", Data.settings.transparency, 212, function(v)
+    Data.settings.transparency = math.clamp(v, 0, 1)
+    for _, object in ipairs(Data.objects) do
+        if Selected[object.id] then
+            object.transparency = Data.settings.transparency
+        end
+    end
+    refreshAll()
+    saveData()
+end)
+
+local movementLabel = label(SettingPanel, "Mode kontrol", 11)
+movementLabel.Position = UDim2.fromOffset(10, 250)
+
+local ButtonMode = button(SettingPanel, "Tombol", function()
+    Data.settings.movement = "Buttons"
+    ButtonMode.BackgroundColor3 = Color3.fromRGB(45, 110, 170)
+    AnalogMode.BackgroundColor3 = Color3.fromRGB(39, 48, 65)
+    saveData()
+end, 100, 30)
+ButtonMode.Position = UDim2.fromOffset(125, 250)
+
+local AnalogMode = button(SettingPanel, "Analog", function()
+    Data.settings.movement = "Analog"
+    AnalogMode.BackgroundColor3 = Color3.fromRGB(45, 110, 170)
+    ButtonMode.BackgroundColor3 = Color3.fromRGB(39, 48, 65)
+    saveData()
+end, 100, 30)
+AnalogMode.Position = UDim2.fromOffset(235, 250)
+
+local ObjectDataPage = make("Frame", {
+    Size = UDim2.new(0, 300, 1, 0),
+    Position = UDim2.new(1, -300, 0, 0),
+    BackgroundColor3 = Color3.fromRGB(22, 29, 42),
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 15
+}, CanvasPage)
+corner(ObjectDataPage, 8)
+
+label(ObjectDataPage, "DATA OBJEK TERPILIH", 13).Position = UDim2.fromOffset(10, 8)
+
+local DataFields = make("Frame", {
+    Size = UDim2.new(1, -12, 1, -44),
+    Position = UDim2.fromOffset(6, 38),
+    BackgroundTransparency = 1
+}, ObjectDataPage)
+
+local function applyToSelection(key, value)
+    for _, object in ipairs(getSelectedObjects()) do
+        if key == "addressName" then
+            object.address = object.address or {}
+            object.address.name = tostring(value)
+        elseif key == "addressType" then
+            object.address = object.address or {}
+            object.address.type = tostring(value)
+        elseif key == "addressDescription" then
+            object.address = object.address or {}
+            object.address.description = tostring(value)
+        elseif key == "color" then
+            object.color = value
+        else
+            object[key] = value
+        end
+    end
+    saveData()
+    refreshAll()
+end
+
+local function refreshObjectData()
+    for _, child in ipairs(DataFields:GetChildren()) do
+        child:Destroy()
+    end
+    local selected = getSelectedObjects()
+    if #selected == 0 then
+        label(DataFields, "Pilih objek untuk mengedit datanya.", 12).Position = UDim2.fromOffset(8, 10)
+        return
+    end
+    local first = selected[1]
+    local y = 0
+    local function field(title, key, value, convert)
+        local l = label(DataFields, title, 10)
+        l.Position = UDim2.fromOffset(5, y)
+        l.Size = UDim2.fromOffset(105, 26)
+        local box = textbox(DataFields, value, 155, 26)
+        box.Position = UDim2.fromOffset(115, y)
+        box.FocusLost:Connect(function()
+            local v = convert and convert(box.Text) or box.Text
+            if v ~= nil then
+                applyToSelection(key, v)
+            end
+        end)
+        y += 32
+    end
+    field("Nama", "name", first.name)
+    field("Panjang", "width", first.width, tonumber)
+    field("Lebar", "height", first.height, tonumber)
+    field("Tinggi", "depth", first.depth or 10, tonumber)
+    field("Rotasi", "rotation", first.rotation or 0, tonumber)
+    field("Alamat", "addressName", first.address and first.address.name or "")
+    field("Jenis alamat", "addressType", first.address and first.address.type or "")
+    field("Deskripsi", "addressDescription", first.address and first.address.description or "")
+    field("Layer", "layer", first.layer or 1, tonumber)
+
+    local colorTitle = label(DataFields, "Warna RGB", 10)
+    colorTitle.Position = UDim2.fromOffset(5, y)
+    local red = textbox(DataFields, first.color and first.color[1] or 160, 42, 26)
+    local green = textbox(DataFields, first.color and first.color[2] or 160, 42, 26)
+    local blue = textbox(DataFields, first.color and first.color[3] or 160, 42, 26)
+    red.Position = UDim2.fromOffset(115, y)
+    green.Position = UDim2.fromOffset(161, y)
+    blue.Position = UDim2.fromOffset(207, y)
+    local function setRGB()
+        local r, g, b = tonumber(red.Text), tonumber(green.Text), tonumber(blue.Text)
+        if r and g and b then
+            applyToSelection("color", {
+                math.clamp(r, 0, 255),
+                math.clamp(g, 0, 255),
+                math.clamp(b, 0, 255)
+            })
+        end
+    end
+    red.FocusLost:Connect(setRGB)
+    green.FocusLost:Connect(setRGB)
+    blue.FocusLost:Connect(setRGB)
+end
+
+local DataButton = button(Side, "Data Objek", function()
+    ObjectDataPage.Visible = not ObjectDataPage.Visible
+    refreshObjectData()
+end, 155, 30)
+DataButton.Position = UDim2.new(0, 8, 1, -37)
+
+local PreviewPage = Pages.Preview
+local PreviewCanvas = make("Frame", {
+    Size = UDim2.new(1, 0, 1, -42),
+    BackgroundColor3 = Color3.fromRGB(30, 38, 51),
+    BorderSizePixel = 0,
+    ClipsDescendants = true
+}, PreviewPage)
+corner(PreviewCanvas, 8)
+
+local PreviewTitle = label(PreviewPage, "PREVIEW PETA", 13)
+PreviewTitle.Size = UDim2.new(1, 0, 0, 32)
+
+local PreviewObjects = make("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1
+}, PreviewCanvas)
+
+local function refreshPreview()
+    PreviewObjects:ClearAllChildren()
+    for _, object in ipairs(Data.objects) do
+        local pos = objectPosition(object)
+        local size = objectSize(object)
+        local frame = make("Frame", {
+            Position = UDim2.fromOffset(pos.X, pos.Y),
+            Size = UDim2.fromOffset(size.X, size.Y),
+            BackgroundColor3 = objectColor(object),
+            BackgroundTransparency = math.clamp(tonumber(object.transparency) or 0, 0, 1),
+            BorderSizePixel = 0,
+            Rotation = object.rotation or 0
+        }, PreviewObjects)
+        corner(frame, 3)
+        make("TextLabel", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            Text = object.shortName or object.name,
+            TextColor3 = Color3.new(1, 1, 1),
+            TextSize = 9,
+            TextWrapped = true,
+            Font = Enum.Font.Gotham
+        }, frame)
+    end
+end
+
+local PreviewRefresh = button(PreviewPage, "Perbarui Preview", refreshPreview, 140, 30)
+PreviewRefresh.Position = UDim2.new(1, -145, 0, 0)
+
+local SlotPage = Pages.Slot
+local SlotPanel = make("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = Color3.fromRGB(24, 31, 44),
+    BorderSizePixel = 0
+}, SlotPage)
+corner(SlotPanel, 8)
+
+label(SlotPanel, "PENYIMPANAN PETA", 14).Position = UDim2.fromOffset(12, 8)
+
+local SlotName = textbox(SlotPanel, "Map Slot", 180, 30)
+SlotName.Position = UDim2.fromOffset(12, 42)
+
+local SlotList = scroll(SlotPanel, UDim2.new(1, -24, 1, -130), UDim2.fromOffset(12, 82))
+local SlotLayout = make("UIListLayout", {
+    Padding = UDim.new(0, 6)
+}, SlotList)
+
+local function saveSlot()
+    local name = SlotName.Text
+    if name == "" then name = "Slot " .. tostring(#Data.slots + 1) end
+    Data.slots[name] = clone({
+        title = Data.title,
+        settings = Data.settings,
+        objects = Data.objects,
+        roadNodes = Data.roadNodes,
+        roadEdges = Data.roadEdges,
+        nextObjectId = Data.nextObjectId
+    })
+    saveData()
+end
+
+local function loadSlot(name)
+    local slot = Data.slots[name]
+    if not slot then return end
+    Data.title = slot.title or Data.title
+    Data.settings = slot.settings or Data.settings
+    Data.objects = slot.objects or {}
+    Data.roadNodes = slot.roadNodes or {}
+    Data.roadEdges = slot.roadEdges or {}
+    Data.nextObjectId = slot.nextObjectId or Data.nextObjectId
+    clearSelection()
+    saveData()
+    refreshAll()
+end
+
+local function deleteSlot(name)
+    Data.slots[name] = nil
+    saveData()
+    refreshSlots()
+end
+
+function refreshSlots()
+    for _, child in ipairs(SlotList:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
+    end
+    local index = 0
+    for name in pairs(Data.slots) do
+        index += 1
+        local row = make("Frame", {
+            Size = UDim2.new(1, -4, 0, 38),
+            BackgroundColor3 = Color3.fromRGB(35, 44, 60),
+            BorderSizePixel = 0,
+            LayoutOrder = index
+        }, SlotList)
+        corner(row, 6)
+        local l = label(row, name, 11)
+        l.Position = UDim2.fromOffset(8, 0)
+        l.Size = UDim2.new(1, -150, 1, 0)
+        local load = button(row, "Muat", function()
+            loadSlot(name)
+        end, 55, 27)
+        load.Position = UDim2.new(1, -120, 0, 5)
+        local del = button(row, "Hapus", function()
+            deleteSlot(name)
+        end, 55, 27)
+        del.Position = UDim2.new(1, -60, 0, 5)
+        del.BackgroundColor3 = Color3.fromRGB(125, 48, 55)
+    end
+    SlotList.CanvasSize = UDim2.fromOffset(0, index * 44)
+end
+
+local SaveSlotButton = button(SlotPanel, "Simpan Slot", saveSlot, 110, 30)
+SaveSlotButton.Position = UDim2.fromOffset(205, 42)
+
+local ExportButton = button(SlotPanel, "Export JSON", function()
+    local encoded = safeCall(function()
+        return HttpService:JSONEncode(Data)
+    end)
+    if encoded then
+        if setclipboard then
+            pcall(setclipboard, encoded)
+        end
+    end
+end, 110, 30)
+ExportButton.Position = UDim2.fromOffset(325, 42)
+
+local ImportButton = button(SlotPanel, "Import JSON", function()
+    if not getclipboard then return end
+    local raw = safeCall(getclipboard)
+    if not raw then return end
+    local imported = safeCall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if type(imported) ~= "table" or type(imported.objects) ~= "table" then return end
+    Data = imported
+    Data.version = 2
+    Data.settings = Data.settings or defaultMap().settings
+    Data.slots = Data.slots or {}
+    Data.roadNodes = Data.roadNodes or {}
+    Data.roadEdges = Data.roadEdges or {}
+    Data.nextObjectId = Data.nextObjectId or 1
+    clearSelection()
+    saveData()
+    refreshAll()
+    refreshSlots()
+end, 110, 30)
+ImportButton.Position = UDim2.fromOffset(445, 42)
+
+local function createRoadNode(x, y)
+    local id = "NODE-" .. HttpService:GenerateGUID(false)
+    local node = {
+        id = id,
+        x = x,
+        y = y
+    }
+    table.insert(Data.roadNodes, node)
+    return node
+end
+
+local function connectRoadNodes(a, b, roadType)
+    local edge = {
+        id = "EDGE-" .. HttpService:GenerateGUID(false),
+        from = a.id,
+        to = b.id,
+        type = roadType or "road"
+    }
+    table.insert(Data.roadEdges, edge)
+    return edge
+end
+
+local function createRoadNetworkForObject(object)
+    if object.category ~= "road" then return end
+    local a = createRoadNode(object.x, object.y)
+    local b = createRoadNode(object.x + object.width, object.y + object.height)
+    connectRoadNodes(a, b, object.name)
+    object.roadNodeStart = a.id
+    object.roadNodeEnd = b.id
+end
+
+local oldAddObject = addObject
+addObject = function(template)
+    oldAddObject(template)
+    local object = EditingObject
+    if object then
+        createRoadNetworkForObject(object)
+        saveData()
+    end
+end
+
+local function updateCanvasInput(input)
+    if not ObjectDragging or not DragObject or not DragStart then return end
+    local delta = input.Position - DragStart.pointer
+    local zoom = math.max(0.1, Data.settings.zoom or 1)
+    for _, object in ipairs(getSelectedObjects()) do
+        local original = DragStart.positions[object.id]
+        if original then
+            object.x = original.x + delta.X / zoom
+            object.y = original.y + delta.Y / zoom
+        end
+    end
+    renderCanvas()
+end
+
+UIS.InputChanged:Connect(function(input)
+    if ObjectDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        updateCanvasInput(input)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if ObjectDragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+        ObjectDragging = false
+        DragObject = nil
+        DragStart = nil
+        saveData()
+        refreshAll()
+    end
+end)
+
+Canvas.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        CanvasDragging = true
+        DragStart = {
+            pointer = input.Position,
+            offsetX = Data.settings.offsetX,
+            offsetY = Data.settings.offsetY
+        }
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if CanvasDragging and input.UserInputType == Enum.UserInputType.MouseMovement and DragStart then
+        local delta = input.Position - DragStart.pointer
+        Data.settings.offsetX = DragStart.offsetX + delta.X
+        Data.settings.offsetY = DragStart.offsetY + delta.Y
+        renderCanvas()
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        CanvasDragging = false
+        DragStart = nil
+        saveData()
+    end
+end)
+
+Canvas.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseWheel then
+        local direction = input.Position.Z
+        Data.settings.zoom = math.clamp((Data.settings.zoom or 1) + direction * 0.1, 0.2, 3)
+        refreshAll()
+    end
+end)
+
+local Analog = make("Frame", {
+    Size = UDim2.fromOffset(90, 90),
+    Position = UDim2.new(1, -100, 1, -100),
+    BackgroundColor3 = Color3.fromRGB(35, 45, 60),
+    BackgroundTransparency = 0.15,
+    BorderSizePixel = 0,
+    Visible = Data.settings.movement == "Analog",
+    ZIndex = 10
+}, CanvasPage)
+corner(Analog, 45)
+stroke(Analog, Color3.fromRGB(90, 110, 140), 1)
+
+local AnalogKnob = make("Frame", {
+    Size = UDim2.fromOffset(32, 32),
+    Position = UDim2.new(0.5, -16, 0.5, -16),
+    BackgroundColor3 = Color3.fromRGB(70, 125, 185),
+    BorderSizePixel = 0,
+    ZIndex = 11
+}, Analog)
+corner(AnalogKnob, 20)
+
+local AnalogActive = false
+local AnalogOrigin
+
+Analog.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        AnalogActive = true
+        AnalogOrigin = Analog.AbsolutePosition + Analog.AbsoluteSize / 2
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if not AnalogActive then return end
+    if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+    local delta = input.Position - AnalogOrigin
+    local limit = 27
+    local x = math.clamp(delta.X, -limit, limit)
+    local y = math.clamp(delta.Y, -limit, limit)
+    AnalogKnob.Position = UDim2.new(0.5, x - 16, 0.5, y - 16)
+    if math.abs(x) > 8 or math.abs(y) > 8 then
+        moveSelected(x / limit * 2, y / limit * 2)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        AnalogActive = false
+        AnalogKnob.Position = UDim2.new(0.5, -16, 0.5, -16)
+    end
+end)
+
+local function updateMovementMode()
+    Analog.Visible = Data.settings.movement == "Analog"
+    Movement.Visible = Data.settings.movement ~= "Analog"
+end
+
+local function refreshAllPages()
+    refreshAll()
+    refreshObjectData()
+    refreshPreview()
+    refreshSlots()
+    updateMovementMode()
+end
+
+local originalRefreshAll = refreshAll
+refreshAll = function()
+    originalRefreshAll()
+    if ObjectDataPage.Visible then
+        refreshObjectData()
+    end
+end
+
+local function updateCanvasSize()
+    task.wait(0.1)
+    drawGrid()
+    renderCanvas()
+end
+
+Canvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateCanvasSize)
+
+local function autosaveLoop()
+    task.spawn(function()
+        while Screen.Parent do
+            task.wait(15)
+            saveData()
+        end
+    end)
+end
+
+local function buildToolbarButtons()
+    local definitions = {
+        {"Objek", function()
+            CatalogPanel.Visible = not CatalogPanel.Visible
+        end},
+        {"Select", function()
+            ActiveTool = "Select"
+        end},
+        {"Hapus", deleteSelected},
+        {"Duplikat", duplicateSelected},
+        {"Reset", function()
+            Data.objects = {}
+            Data.roadNodes = {}
+            Data.roadEdges = {}
+            clearSelection()
+            saveData()
+            refreshAll()
+        end},
+        {"Putar", function()
+            rotateSelected(90)
+        end},
+        {"Simpan", saveData}
+    }
+    for index, definition in ipairs(definitions) do
+        local b = button(Toolbar, definition[1], definition[2], 75, 32)
+        b.Position = UDim2.fromOffset((index - 1) * 80, 0)
+    end
+end
+
+buildToolbarButtons()
+refreshAllPages()
+setPage("Canvas")
+autosaveLoop()
+
+ENV.CanvasMapsV2 = {
+    Data = Data,
+    Save = saveData,
+    Refresh = refreshAll,
+    AddObject = addObject,
+    DeleteSelected = deleteSelected,
+    SelectObject = selectObject,
+    SetPage = setPage,
+    Export = function()
+        return HttpService:JSONEncode(Data)
+    end
+}
+
+Main.Visible = true
+Bubble.Visible = true
