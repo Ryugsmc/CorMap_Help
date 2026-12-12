@@ -1,1612 +1,1291 @@
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
 
-local Player = Players.LocalPlayer
-local PlayerGui = Player:WaitForChild("PlayerGui")
-
-local ENV = (getgenv and getgenv()) or _G
-local ROOT = "CanvasMaps"
-local DATA_FILE = ROOT .. "/COR_Map.json"
-
-local function safeCall(fn, ...)
-    local ok, result = pcall(fn, ...)
-    if ok then return result end
+local parentGui = CoreGui
+local oldGui = parentGui:FindFirstChild("CanvasMapsMobile")
+if oldGui then
+	oldGui:Destroy()
 end
 
-local function prepareStorage()
-    if makefolder and isfolder then
-        if not isfolder(ROOT) then
-            pcall(makefolder, ROOT)
-        end
-    end
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CanvasMapsMobile"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = parentGui
+
+local canvasSettings = {
+	panjang = 800,
+	lebar = 800,
+	tinggi = 120,
+	skala = 1,
+	transparan = 0.2,
+	jarakLangkah = 25,
+	diameterDefault = 120,
+	slotTerpilih = "Slot_1",
+	modeKontrol = "Tombol"
+}
+
+local objects = {}
+local selectedIds = {}
+local counter = 0
+local savedSlots = {
+	Slot_1 = {
+		nama = "Slot_1",
+		settings = table.clone(canvasSettings),
+		objects = {}
+	}
+}
+
+local mainPanel = Instance.new("Frame")
+mainPanel.Name = "MainPanel"
+mainPanel.Size = UDim2.new(0.94, 0, 0.88, 0)
+mainPanel.Position = UDim2.new(0.03, 0, 0.06, 0)
+mainPanel.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+mainPanel.BorderSizePixel = 0
+mainPanel.Active = true
+mainPanel.Draggable = true
+mainPanel.Parent = screenGui
+Instance.new("UICorner", mainPanel).CornerRadius = UDim.new(0, 12)
+Instance.new("UIStroke", mainPanel).Color = Color3.fromRGB(54, 62, 78)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 38)
+header.BackgroundColor3 = Color3.fromRGB(26, 30, 38)
+header.BorderSizePixel = 0
+header.Parent = mainPanel
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -92, 1, 0)
+titleLbl.Position = UDim2.new(0, 12, 0, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "CANVAS MAPS (HP)"
+titleLbl.TextColor3 = Color3.fromRGB(240, 244, 250)
+titleLbl.TextSize = 13
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 34, 0, 28)
+minBtn.Position = UDim2.new(1, -76, 0.5, -14)
+minBtn.BackgroundColor3 = Color3.fromRGB(42, 47, 58)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(240, 244, 250)
+minBtn.TextSize = 16
+minBtn.Font = Enum.Font.GothamBold
+minBtn.BorderSizePixel = 0
+minBtn.Parent = header
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 7)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 34, 0, 28)
+closeBtn.Position = UDim2.new(1, -38, 0.5, -14)
+closeBtn.BackgroundColor3 = Color3.fromRGB(168, 48, 56)
+closeBtn.Text = "x"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.TextSize = 14
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
+
+local navBar = Instance.new("ScrollingFrame")
+navBar.Size = UDim2.new(1, -12, 0, 36)
+navBar.Position = UDim2.new(0, 6, 0, 42)
+navBar.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+navBar.BorderSizePixel = 0
+navBar.ScrollBarThickness = 2
+navBar.ScrollingDirection = Enum.ScrollingDirection.Horizontal
+navBar.CanvasSize = UDim2.new(0, 0, 0, 0)
+navBar.AutomaticCanvasSize = Enum.AutomaticSize.X
+navBar.Parent = mainPanel
+Instance.new("UICorner", navBar).CornerRadius = UDim.new(0, 8)
+
+local navLayout = Instance.new("UIListLayout")
+navLayout.FillDirection = Enum.FillDirection.Horizontal
+navLayout.Padding = UDim.new(0, 6)
+navLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+navLayout.Parent = navBar
+
+local navPad = Instance.new("UIPadding")
+navPad.PaddingLeft = UDim.new(0, 6)
+navPad.PaddingRight = UDim.new(0, 6)
+navPad.Parent = navBar
+
+local pageHolder = Instance.new("Frame")
+pageHolder.Size = UDim2.new(1, -12, 1, -86)
+pageHolder.Position = UDim2.new(0, 6, 0, 82)
+pageHolder.BackgroundTransparency = 1
+pageHolder.Parent = mainPanel
+
+local pageNames = { "Canvas", "Setting", "Preview", "Slot" }
+local pages = {}
+local navBtns = {}
+local rebuildSlotList, refreshPreview
+
+for i, pName in ipairs(pageNames) do
+	local pf = Instance.new("Frame")
+	pf.Size = UDim2.new(1, 0, 1, 0)
+	pf.BackgroundTransparency = 1
+	pf.Visible = (i == 1)
+	pf.Parent = pageHolder
+	pages[pName] = pf
+
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 92, 0, 28)
+	b.LayoutOrder = i
+	b.BackgroundColor3 = (i == 1) and Color3.fromRGB(64, 118, 224) or Color3.fromRGB(36, 41, 51)
+	b.Text = pName
+	b.TextColor3 = Color3.fromRGB(240, 244, 250)
+	b.TextSize = 12
+	b.Font = Enum.Font.GothamBold
+	b.BorderSizePixel = 0
+	b.Parent = navBar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	navBtns[pName] = b
+
+	b.MouseButton1Click:Connect(function()
+		for _, n in ipairs(pageNames) do
+			pages[n].Visible = (n == pName)
+			navBtns[n].BackgroundColor3 = (n == pName) and Color3.fromRGB(64, 118, 224) or Color3.fromRGB(36, 41, 51)
+		end
+		if pName == "Slot" and rebuildSlotList then
+			rebuildSlotList()
+		elseif pName == "Preview" and refreshPreview then
+			refreshPreview()
+		end
+	end)
 end
 
-prepareStorage()
+local canvasPage = pages["Canvas"]
 
-local function defaultMap()
-    return {
-        version = 2,
-        mapId = HttpService:GenerateGUID(false),
-        title = "COR World Map",
-        settings = {
-            length = 1000,
-            width = 1000,
-            height = 100,
-            scale = 1,
-            transparency = 0,
-            area = 1000,
-            movement = "Buttons",
-            zoom = 1,
-            offsetX = 0,
-            offsetY = 0
-        },
-        nextObjectId = 1,
-        objects = {},
-        roadNodes = {},
-        roadEdges = {},
-        slots = {}
-    }
+local leftTools = Instance.new("ScrollingFrame")
+leftTools.Size = UDim2.new(0, 96, 1, -74)
+leftTools.Position = UDim2.new(0, 0, 0, 0)
+leftTools.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+leftTools.BorderSizePixel = 0
+leftTools.ScrollBarThickness = 2
+leftTools.CanvasSize = UDim2.new(0, 0, 0, 0)
+leftTools.AutomaticCanvasSize = Enum.AutomaticSize.Y
+leftTools.Parent = canvasPage
+Instance.new("UICorner", leftTools).CornerRadius = UDim.new(0, 8)
+
+local leftLayout = Instance.new("UIListLayout")
+leftLayout.Padding = UDim.new(0, 5)
+leftLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+leftLayout.Parent = leftTools
+
+local leftPad = Instance.new("UIPadding")
+leftPad.PaddingTop = UDim.new(0, 5)
+leftPad.PaddingBottom = UDim.new(0, 5)
+leftPad.PaddingLeft = UDim.new(0, 5)
+leftPad.PaddingRight = UDim.new(0, 5)
+leftPad.Parent = leftTools
+
+local function makeLeftBtn(txt, col)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 32)
+	b.BackgroundColor3 = col or Color3.fromRGB(38, 44, 55)
+	b.Text = txt
+	b.TextColor3 = Color3.fromRGB(240, 244, 250)
+	b.TextSize = 11
+	b.Font = Enum.Font.GothamBold
+	b.BorderSizePixel = 0
+	b.Parent = leftTools
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	return b
 end
 
-local function clone(value)
-    return HttpService:JSONDecode(HttpService:JSONEncode(value))
+local objBtn = makeLeftBtn("Objek", Color3.fromRGB(52, 108, 214))
+local delBtn = makeLeftBtn("Delete", Color3.fromRGB(148, 46, 54))
+local resetBtn = makeLeftBtn("Reset", Color3.fromRGB(92, 66, 42))
+local listObjBtn = makeLeftBtn("List Objek", Color3.fromRGB(38, 44, 55))
+local dataObjBtn = makeLeftBtn("Data Objek", Color3.fromRGB(45, 132, 92))
+dataObjBtn.Visible = false
+local saveBtn = makeLeftBtn("Save", Color3.fromRGB(38, 44, 55))
+local saveSlotBtn = makeLeftBtn("Save Slot", Color3.fromRGB(38, 44, 55))
+
+local bottomControlArea = Instance.new("Frame")
+bottomControlArea.Size = UDim2.new(1, 0, 0, 68)
+bottomControlArea.Position = UDim2.new(0, 0, 1, -68)
+bottomControlArea.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+bottomControlArea.BorderSizePixel = 0
+bottomControlArea.Parent = canvasPage
+Instance.new("UICorner", bottomControlArea).CornerRadius = UDim.new(0, 8)
+
+local jarakInfoLbl = Instance.new("TextLabel")
+jarakInfoLbl.Size = UDim2.new(1, -12, 0, 18)
+jarakInfoLbl.Position = UDim2.new(0, 6, 0, 2)
+jarakInfoLbl.BackgroundTransparency = 1
+jarakInfoLbl.Text = "Jarak Antar 2 Objek Select: - | Diameter: -"
+jarakInfoLbl.TextColor3 = Color3.fromRGB(140, 225, 185)
+jarakInfoLbl.TextSize = 10
+jarakInfoLbl.Font = Enum.Font.GothamBold
+jarakInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+jarakInfoLbl.Parent = bottomControlArea
+
+local tombolModeFrame = Instance.new("ScrollingFrame")
+tombolModeFrame.Size = UDim2.new(1, -8, 0, 44)
+tombolModeFrame.Position = UDim2.new(0, 4, 0, 21)
+tombolModeFrame.BackgroundTransparency = 1
+tombolModeFrame.ScrollBarThickness = 2
+tombolModeFrame.ScrollingDirection = Enum.ScrollingDirection.Horizontal
+tombolModeFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+tombolModeFrame.AutomaticCanvasSize = Enum.AutomaticSize.X
+tombolModeFrame.Parent = bottomControlArea
+
+local tModeLayout = Instance.new("UIListLayout")
+tModeLayout.FillDirection = Enum.FillDirection.Horizontal
+tModeLayout.Padding = UDim.new(0, 5)
+tModeLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+tModeLayout.Parent = tombolModeFrame
+
+local moveDefs = {
+	{ label = "Kiri", mx = -1, my = 0, rot = 0, dDelta = 0 },
+	{ label = "Kanan", mx = 1, my = 0, rot = 0, dDelta = 0 },
+	{ label = "Atas", mx = 0, my = -1, rot = 0, dDelta = 0 },
+	{ label = "Bawah", mx = 0, my = 1, rot = 0, dDelta = 0 },
+	{ label = "Rot -15", mx = 0, my = 0, rot = -15, dDelta = 0 },
+	{ label = "Rot +15", mx = 0, my = 0, rot = 15, dDelta = 0 },
+	{ label = "Diam -10", mx = 0, my = 0, rot = 0, dDelta = -10 },
+	{ label = "Diam +10", mx = 0, my = 0, rot = 0, dDelta = 10 },
+}
+
+for idx, m in ipairs(moveDefs) do
+	local mb = Instance.new("TextButton")
+	mb.Size = UDim2.new(0, 62, 0, 36)
+	mb.LayoutOrder = idx
+	mb.BackgroundColor3 = Color3.fromRGB(36, 42, 53)
+	mb.Text = m.label
+	mb.TextColor3 = Color3.fromRGB(238, 242, 248)
+	mb.TextSize = 10
+	mb.Font = Enum.Font.GothamBold
+	mb.BorderSizePixel = 0
+	mb.Parent = tombolModeFrame
+	Instance.new("UICorner", mb).CornerRadius = UDim.new(0, 6)
+	m.button = mb
 end
 
-local function loadMap()
-    if readfile and isfile and isfile(DATA_FILE) then
-        local raw = safeCall(readfile, DATA_FILE)
-        if raw then
-            local decoded = safeCall(function()
-                return HttpService:JSONDecode(raw)
-            end)
-            if decoded and type(decoded) == "table" then
-                decoded.version = 2
-                decoded.settings = decoded.settings or defaultMap().settings
-                decoded.objects = decoded.objects or {}
-                decoded.roadNodes = decoded.roadNodes or {}
-                decoded.roadEdges = decoded.roadEdges or {}
-                decoded.slots = decoded.slots or {}
-                decoded.nextObjectId = decoded.nextObjectId or 1
-                return decoded
-            end
-        end
-    end
-    return defaultMap()
+local analogModeFrame = Instance.new("Frame")
+analogModeFrame.Size = UDim2.new(1, -8, 0, 44)
+analogModeFrame.Position = UDim2.new(0, 4, 0, 21)
+analogModeFrame.BackgroundTransparency = 1
+analogModeFrame.Visible = false
+analogModeFrame.Parent = bottomControlArea
+
+local analogPad = Instance.new("Frame")
+analogPad.Size = UDim2.new(0, 130, 0, 38)
+analogPad.Position = UDim2.new(0, 4, 0, 3)
+analogPad.BackgroundColor3 = Color3.fromRGB(32, 38, 48)
+analogPad.BorderSizePixel = 0
+analogPad.Parent = analogModeFrame
+Instance.new("UICorner", analogPad).CornerRadius = UDim.new(0, 8)
+
+local analogKnob = Instance.new("TextButton")
+analogKnob.Size = UDim2.new(0, 30, 0, 30)
+analogKnob.Position = UDim2.new(0.5, -15, 0.5, -15)
+analogKnob.BackgroundColor3 = Color3.fromRGB(64, 118, 224)
+analogKnob.Text = ""
+analogKnob.BorderSizePixel = 0
+analogKnob.Parent = analogPad
+Instance.new("UICorner", analogKnob).CornerRadius = UDim.new(1, 0)
+
+local analogRotLeft = Instance.new("TextButton")
+analogRotLeft.Size = UDim2.new(0, 56, 0, 36)
+analogRotLeft.Position = UDim2.new(0, 142, 0, 4)
+analogRotLeft.BackgroundColor3 = Color3.fromRGB(36, 42, 53)
+analogRotLeft.Text = "Rot -"
+analogRotLeft.TextColor3 = Color3.fromRGB(240, 244, 250)
+analogRotLeft.TextSize = 11
+analogRotLeft.Font = Enum.Font.GothamBold
+analogRotLeft.BorderSizePixel = 0
+analogRotLeft.Parent = analogModeFrame
+Instance.new("UICorner", analogRotLeft).CornerRadius = UDim.new(0, 6)
+
+local analogRotRight = Instance.new("TextButton")
+analogRotRight.Size = UDim2.new(0, 56, 0, 36)
+analogRotRight.Position = UDim2.new(0, 204, 0, 4)
+analogRotRight.BackgroundColor3 = Color3.fromRGB(36, 42, 53)
+analogRotRight.Text = "Rot +"
+analogRotRight.TextColor3 = Color3.fromRGB(240, 244, 250)
+analogRotRight.TextSize = 11
+analogRotRight.Font = Enum.Font.GothamBold
+analogRotRight.BorderSizePixel = 0
+analogRotRight.Parent = analogModeFrame
+Instance.new("UICorner", analogRotRight).CornerRadius = UDim.new(0, 6)
+
+local canvasArea = Instance.new("ScrollingFrame")
+canvasArea.Size = UDim2.new(1, -102, 1, -74)
+canvasArea.Position = UDim2.new(0, 102, 0, 0)
+canvasArea.BackgroundColor3 = Color3.fromRGB(15, 18, 23)
+canvasArea.BorderSizePixel = 0
+canvasArea.ScrollBarThickness = 4
+canvasArea.CanvasSize = UDim2.new(0, canvasSettings.panjang, 0, canvasSettings.lebar)
+canvasArea.Parent = canvasPage
+Instance.new("UICorner", canvasArea).CornerRadius = UDim.new(0, 8)
+
+local shapePanel = Instance.new("Frame")
+shapePanel.Size = UDim2.new(0, 145, 0, 84)
+shapePanel.Position = UDim2.new(0, 106, 0, 6)
+shapePanel.BackgroundColor3 = Color3.fromRGB(30, 35, 44)
+shapePanel.BorderSizePixel = 0
+shapePanel.Visible = false
+shapePanel.ZIndex = 12
+shapePanel.Parent = canvasPage
+Instance.new("UICorner", shapePanel).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", shapePanel).Color = Color3.fromRGB(72, 84, 104)
+
+local kotakBtn = Instance.new("TextButton")
+kotakBtn.Size = UDim2.new(1, -14, 0, 34)
+kotakBtn.Position = UDim2.new(0, 7, 0, 24)
+kotakBtn.BackgroundColor3 = Color3.fromRGB(64, 118, 224)
+kotakBtn.Text = "+ Kotak"
+kotakBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+kotakBtn.TextSize = 12
+kotakBtn.Font = Enum.Font.GothamBold
+kotakBtn.BorderSizePixel = 0
+kotakBtn.ZIndex = 13
+kotakBtn.Parent = shapePanel
+Instance.new("UICorner", kotakBtn).CornerRadius = UDim.new(0, 6)
+
+local listObjPanel = Instance.new("Frame")
+listObjPanel.Size = UDim2.new(0, 185, 0, 200)
+listObjPanel.Position = UDim2.new(0, 106, 0, 96)
+listObjPanel.BackgroundColor3 = Color3.fromRGB(30, 35, 44)
+listObjPanel.BorderSizePixel = 0
+listObjPanel.Visible = false
+listObjPanel.ZIndex = 12
+listObjPanel.Parent = canvasPage
+Instance.new("UICorner", listObjPanel).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", listObjPanel).Color = Color3.fromRGB(72, 84, 104)
+
+local listObjScroll = Instance.new("ScrollingFrame")
+listObjScroll.Size = UDim2.new(1, -10, 1, -10)
+listObjScroll.Position = UDim2.new(0, 5, 0, 5)
+listObjScroll.BackgroundTransparency = 1
+listObjScroll.ScrollBarThickness = 2
+listObjScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+listObjScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+listObjScroll.ZIndex = 13
+listObjScroll.Parent = listObjPanel
+
+local listObjLayout = Instance.new("UIListLayout")
+listObjLayout.Padding = UDim.new(0, 4)
+listObjLayout.Parent = listObjScroll
+
+local dataObjPanel = Instance.new("ScrollingFrame")
+dataObjPanel.Size = UDim2.new(0, 215, 1, -82)
+dataObjPanel.Position = UDim2.new(1, -220, 0, 4)
+dataObjPanel.BackgroundColor3 = Color3.fromRGB(30, 35, 44)
+dataObjPanel.BorderSizePixel = 0
+dataObjPanel.ScrollBarThickness = 3
+dataObjPanel.CanvasSize = UDim2.new(0, 0, 0, 340)
+dataObjPanel.Visible = false
+dataObjPanel.ZIndex = 14
+dataObjPanel.Parent = canvasPage
+Instance.new("UICorner", dataObjPanel).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", dataObjPanel).Color = Color3.fromRGB(72, 152, 112)
+
+local function makeDataInput(ph, yPos)
+	local tb = Instance.new("TextBox")
+	tb.Size = UDim2.new(1, -14, 0, 28)
+	tb.Position = UDim2.new(0, 7, 0, yPos)
+	tb.BackgroundColor3 = Color3.fromRGB(20, 23, 29)
+	tb.PlaceholderText = ph
+	tb.Text = ""
+	tb.TextColor3 = Color3.fromRGB(240, 244, 250)
+	tb.TextSize = 11
+	tb.Font = Enum.Font.Gotham
+	tb.BorderSizePixel = 0
+	tb.ZIndex = 15
+	tb.Parent = dataObjPanel
+	Instance.new("UICorner", tb).CornerRadius = UDim.new(0, 6)
+	return tb
 end
 
-local Data = loadMap()
-local Selected = {}
-local ActivePage = "Canvas"
-local ActiveTool = "Select"
-local CurrentCategory = "All"
-local EditingObject = nil
-local ObjectFrames = {}
-local ObjectButtons = {}
-local CanvasDragging = false
-local ObjectDragging = false
-local DragStart = nil
-local DragObject = nil
-local LastSave = 0
-local PreviewMode = false
-local MultiSelectMode = false
+local widthBox = makeDataInput("Panjang (contoh: 70)", 8)
+local heightBox = makeDataInput("Lebar (contoh: 70)", 40)
+local diameterBox = makeDataInput("Diameter Area (contoh: 140)", 72)
+local colorBox = makeDataInput("Warna R,G,B (215,165,95)", 104)
 
-local function saveData()
-    if not writefile then return false end
-    local encoded = safeCall(function()
-        return HttpService:JSONEncode(Data)
-    end)
-    if not encoded then return false end
-    local ok = pcall(writefile, DATA_FILE, encoded)
-    LastSave = os.clock()
-    return ok
+local alamatList = {
+	{ jenis = "Rumah", kode = "ALM-RMH", kategori = "Hunian", diameter = 100, warna = Color3.fromRGB(215, 165, 95) },
+	{ jenis = "Sawah", kode = "ALM-SWH", kategori = "Agrikultur", diameter = 240, warna = Color3.fromRGB(95, 185, 90) },
+	{ jenis = "Jalan", kode = "ALM-JLN", kategori = "Infrastruktur", diameter = 80, warna = Color3.fromRGB(115, 122, 134) },
+	{ jenis = "Toko", kode = "ALM-TKO", kategori = "Komersial", diameter = 140, warna = Color3.fromRGB(90, 145, 225) },
+}
+
+for idx, info in ipairs(alamatList) do
+	local ab = Instance.new("TextButton")
+	ab.Size = UDim2.new(0, 96, 0, 28)
+	local col = (idx - 1) % 2
+	local row = math.floor((idx - 1) / 2)
+	ab.Position = UDim2.new(0, 7 + (col * 102), 0, 140 + (row * 32))
+	ab.BackgroundColor3 = Color3.fromRGB(40, 46, 58)
+	ab.Text = info.jenis
+	ab.TextColor3 = Color3.fromRGB(240, 244, 250)
+	ab.TextSize = 11
+	ab.Font = Enum.Font.GothamBold
+	ab.BorderSizePixel = 0
+	ab.ZIndex = 15
+	ab.Parent = dataObjPanel
+	Instance.new("UICorner", ab).CornerRadius = UDim.new(0, 6)
+
+	ab.MouseButton1Click:Connect(function()
+		for id in pairs(selectedIds) do
+			local it = objects[id]
+			if it then
+				it.data.alamat = info.jenis
+				it.data.kodeAlamat = info.kode
+				it.data.kategori = info.kategori
+				it.data.diameter = info.diameter
+				it.frame.BackgroundColor3 = info.warna
+				it.ring.BackgroundColor3 = info.warna
+				it.ringStroke.Color = info.warna
+				it.tag.Text = string.format("%s\n%s\nD:%d", info.jenis, it.data.id, info.diameter)
+				local bx = it.frame.Position.X.Offset
+				local by = it.frame.Position.Y.Offset
+				local bw = it.frame.Size.X.Offset
+				local bh = it.frame.Size.Y.Offset
+				it.ring.Size = UDim2.new(0, info.diameter, 0, info.diameter)
+				it.ring.Position = UDim2.new(0, bx + (bw * 0.5) - (info.diameter * 0.5), 0, by + (bh * 0.5) - (info.diameter * 0.5))
+			end
+		end
+	end)
 end
 
-local function newId()
-    local id = "COR-" .. tostring(Data.nextObjectId)
-    Data.nextObjectId += 1
-    return id
+local applyDataBtn = Instance.new("TextButton")
+applyDataBtn.Size = UDim2.new(1, -14, 0, 32)
+applyDataBtn.Position = UDim2.new(0, 7, 0, 212)
+applyDataBtn.BackgroundColor3 = Color3.fromRGB(52, 145, 98)
+applyDataBtn.Text = "Terapkan Diameter & Data"
+applyDataBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+applyDataBtn.TextSize = 11
+applyDataBtn.Font = Enum.Font.GothamBold
+applyDataBtn.BorderSizePixel = 0
+applyDataBtn.ZIndex = 15
+applyDataBtn.Parent = dataObjPanel
+Instance.new("UICorner", applyDataBtn).CornerRadius = UDim.new(0, 6)
+
+local function syncRing(it)
+	local bx = it.frame.Position.X.Offset
+	local by = it.frame.Position.Y.Offset
+	local bw = it.frame.Size.X.Offset
+	local bh = it.frame.Size.Y.Offset
+	local d = it.data.diameter
+	it.ring.Size = UDim2.new(0, d, 0, d)
+	it.ring.Position = UDim2.new(0, bx + (bw * 0.5) - (d * 0.5), 0, by + (bh * 0.5) - (d * 0.5))
+	it.tag.Text = string.format("%s\n%s\nD:%d", it.data.alamat, it.data.id, d)
 end
 
-local function findObject(id)
-    for _, object in ipairs(Data.objects) do
-        if object.id == id then
-            return object
-        end
-    end
+local function updateDistanceReadout()
+	local selList = {}
+	for id in pairs(selectedIds) do
+		if objects[id] then
+			table.insert(selList, objects[id])
+		end
+	end
+	if #selList == 1 then
+		local d = selList[1].data.diameter
+		jarakInfoLbl.Text = string.format("Objek: %s | Diameter: %d (Radius: %.1f)", selList[1].data.id, d, d * 0.5)
+	elseif #selList >= 2 then
+		local a, b = selList[1], selList[2]
+		local ax = a.frame.Position.X.Offset + (a.frame.Size.X.Offset * 0.5)
+		local ay = a.frame.Position.Y.Offset + (a.frame.Size.Y.Offset * 0.5)
+		local bx = b.frame.Position.X.Offset + (b.frame.Size.X.Offset * 0.5)
+		local by = b.frame.Position.Y.Offset + (b.frame.Size.Y.Offset * 0.5)
+		local dist = math.sqrt(((bx - ax) ^ 2) + ((by - ay) ^ 2))
+		local gap = dist - ((a.data.diameter * 0.5) + (b.data.diameter * 0.5))
+		jarakInfoLbl.Text = string.format("Jarak Pusat: %.1f | Selisih Diameter: %.1f", dist, gap)
+	else
+		jarakInfoLbl.Text = "Jarak Antar 2 Objek Select: - | Diameter: -"
+	end
 end
 
 local function isSelected(id)
-    return Selected[id] == true
+	return selectedIds[id] == true
 end
 
-local function clearSelection()
-    table.clear(Selected)
-    EditingObject = nil
+local function refreshSelection()
+	local count = 0
+	for id, it in pairs(objects) do
+		local sel = isSelected(id)
+		if sel then
+			count += 1
+		end
+		it.stroke.Color = sel and Color3.fromRGB(255, 220, 75) or Color3.fromRGB(255, 255, 255)
+		it.stroke.Thickness = sel and 2.5 or 1
+		if it.listBtn then
+			it.listBtn.BackgroundColor3 = sel and Color3.fromRGB(64, 118, 224) or Color3.fromRGB(38, 44, 55)
+		end
+	end
+	dataObjBtn.Visible = (count > 0)
+	if count == 0 then
+		dataObjPanel.Visible = false
+	elseif count == 1 then
+		for id in pairs(selectedIds) do
+			local it = objects[id]
+			if it then
+				widthBox.Text = tostring(math.floor(it.frame.Size.X.Offset))
+				heightBox.Text = tostring(math.floor(it.frame.Size.Y.Offset))
+				diameterBox.Text = tostring(math.floor(it.data.diameter))
+				local c = it.frame.BackgroundColor3
+				colorBox.Text = string.format("%d,%d,%d", math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255))
+			end
+		end
+	end
+	updateDistanceReadout()
 end
 
-local function getSelectedObjects()
-    local result = {}
-    for _, object in ipairs(Data.objects) do
-        if Selected[object.id] then
-            table.insert(result, object)
-        end
-    end
-    return result
+local function toggleSelect(id)
+	if selectedIds[id] then
+		selectedIds[id] = nil
+	else
+		selectedIds[id] = true
+	end
+	refreshSelection()
 end
 
-local function selectObject(id, additive)
-    if not additive then
-        clearSelection()
-    end
-    if Selected[id] then
-        Selected[id] = nil
-    else
-        Selected[id] = true
-    end
-    local list = getSelectedObjects()
-    EditingObject = list[1]
+local function rebuildListObj()
+	for _, ch in ipairs(listObjScroll:GetChildren()) do
+		if ch:IsA("TextButton") then
+			ch:Destroy()
+		end
+	end
+	for id, it in pairs(objects) do
+		local row = Instance.new("TextButton")
+		row.Size = UDim2.new(1, 0, 0, 30)
+		row.BackgroundColor3 = isSelected(id) and Color3.fromRGB(64, 118, 224) or Color3.fromRGB(38, 44, 55)
+		row.Text = string.format("%s [%s] D:%d", it.data.alamat, it.data.id, it.data.diameter)
+		row.TextColor3 = Color3.fromRGB(240, 244, 250)
+		row.TextSize = 11
+		row.Font = Enum.Font.GothamSemibold
+		row.BorderSizePixel = 0
+		row.ZIndex = 14
+		row.Parent = listObjScroll
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+		it.listBtn = row
+		row.MouseButton1Click:Connect(function()
+			toggleSelect(id)
+		end)
+	end
 end
 
-local function make(class, props, parent)
-    local obj = Instance.new(class)
-    for key, value in pairs(props or {}) do
-        pcall(function()
-            obj[key] = value
-        end)
-    end
-    obj.Parent = parent
-    return obj
+local function spawnObj(preset)
+	counter += 1
+	local id = (preset and preset.id) or ("OBJ-" .. tostring(counter))
+	local w = (preset and preset.panjang) or 64
+	local h = (preset and preset.lebar) or 64
+	local diam = (preset and preset.diameter) or canvasSettings.diameterDefault
+	local x = (preset and preset.x) or (60 + ((counter - 1) * canvasSettings.jarakLangkah) % math.max(120, canvasSettings.panjang - 140))
+	local y = (preset and preset.y) or (60 + ((counter - 1) * canvasSettings.jarakLangkah) % math.max(120, canvasSettings.lebar - 140))
+	local rgb = (preset and preset.warna) or { 85, 130, 210 }
+	local alamat = (preset and preset.alamat) or "Belum Ditandai"
+	local kode = (preset and preset.kodeAlamat) or "NONE"
+	local kat = (preset and preset.kategori) or "Umum"
+	local rot = (preset and preset.rotasi) or 0
+	local baseCol = Color3.fromRGB(rgb[1], rgb[2], rgb[3])
+
+	local ring = Instance.new("Frame")
+	ring.Name = id .. "_Diameter"
+	ring.Size = UDim2.new(0, diam, 0, diam)
+	ring.Position = UDim2.new(0, x + (w * 0.5) - (diam * 0.5), 0, y + (h * 0.5) - (diam * 0.5))
+	ring.BackgroundColor3 = baseCol
+	ring.BackgroundTransparency = 0.84
+	ring.BorderSizePixel = 0
+	ring.Parent = canvasArea
+	Instance.new("UICorner", ring).CornerRadius = UDim.new(1, 0)
+
+	local ringStroke = Instance.new("UIStroke")
+	ringStroke.Color = baseCol
+	ringStroke.Thickness = 1.5
+	ringStroke.Parent = ring
+
+	local box = Instance.new("Frame")
+	box.Name = id
+	box.Size = UDim2.new(0, w, 0, h)
+	box.Position = UDim2.new(0, x, 0, y)
+	box.BackgroundColor3 = baseCol
+	box.BackgroundTransparency = canvasSettings.transparan
+	box.Rotation = rot
+	box.BorderSizePixel = 0
+	box.ZIndex = 3
+	box.Parent = canvasArea
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Thickness = 1
+	stroke.Parent = box
+
+	local tag = Instance.new("TextLabel")
+	tag.Size = UDim2.new(1, -4, 1, -4)
+	tag.Position = UDim2.new(0, 2, 0, 2)
+	tag.BackgroundTransparency = 1
+	tag.Text = string.format("%s\n%s\nD:%d", alamat, id, diam)
+	tag.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tag.TextSize = 9
+	tag.Font = Enum.Font.GothamBold
+	tag.TextWrapped = true
+	tag.ZIndex = 4
+	tag.Parent = box
+
+	local hit = Instance.new("TextButton")
+	hit.Size = UDim2.new(1, 0, 1, 0)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.ZIndex = 5
+	hit.Parent = box
+
+	objects[id] = {
+		frame = box,
+		ring = ring,
+		ringStroke = ringStroke,
+		stroke = stroke,
+		tag = tag,
+		data = {
+			id = id,
+			shape = "Kotak",
+			alamat = alamat,
+			kodeAlamat = kode,
+			kategori = kat,
+			diameter = diam,
+			rotasi = rot
+		}
+	}
+
+	hit.MouseButton1Click:Connect(function()
+		toggleSelect(id)
+	end)
+
+	return id
 end
 
-local function corner(parent, radius)
-    return make("UICorner", {
-        CornerRadius = UDim.new(0, radius or 8)
-    }, parent)
+local function moveSelectedBy(dx, dy, rotDelta, diamDelta)
+	for id in pairs(selectedIds) do
+		local it = objects[id]
+		if it then
+			local nx = math.clamp(it.frame.Position.X.Offset + dx, 0, math.max(0, canvasSettings.panjang - it.frame.Size.X.Offset))
+			local ny = math.clamp(it.frame.Position.Y.Offset + dy, 0, math.max(0, canvasSettings.lebar - it.frame.Size.Y.Offset))
+			it.frame.Position = UDim2.new(0, nx, 0, ny)
+			if rotDelta ~= 0 then
+				it.data.rotasi = (it.data.rotasi + rotDelta) % 360
+				it.frame.Rotation = it.data.rotasi
+			end
+			if diamDelta ~= 0 then
+				it.data.diameter = math.clamp(it.data.diameter + diamDelta, 20, 1500)
+			end
+			syncRing(it)
+		end
+	end
+	updateDistanceReadout()
 end
 
-local function stroke(parent, color, thickness, transparency)
-    return make("UIStroke", {
-        Color = color or Color3.fromRGB(65, 75, 95),
-        Thickness = thickness or 1,
-        Transparency = transparency or 0
-    }, parent)
+for _, m in ipairs(moveDefs) do
+	m.button.MouseButton1Click:Connect(function()
+		local step = canvasSettings.jarakLangkah
+		moveSelectedBy(m.mx * step, m.my * step, m.rot, m.dDelta)
+	end)
 end
 
-local function label(parent, text, size, color)
-    return make("TextLabel", {
-        BackgroundTransparency = 1,
-        Text = text or "",
-        TextColor3 = color or Color3.fromRGB(230, 235, 245),
-        TextSize = size or 13,
-        Font = Enum.Font.Gotham,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center
-    }, parent)
-end
+local analogDir = Vector2.zero
+local analogActive = false
 
-local function button(parent, text, callback, width, height)
-    local b = make("TextButton", {
-        Size = UDim2.fromOffset(width or 90, height or 32),
-        BackgroundColor3 = Color3.fromRGB(39, 48, 65),
-        BorderSizePixel = 0,
-        Text = text,
-        TextColor3 = Color3.fromRGB(235, 240, 250),
-        TextSize = 12,
-        Font = Enum.Font.GothamMedium,
-        AutoButtonColor = true
-    }, parent)
-    corner(b, 7)
-    b.MouseButton1Click:Connect(function()
-        if callback then callback() end
-    end)
-    return b
-end
-
-local function textbox(parent, text, width, height)
-    local box = make("TextBox", {
-        Size = UDim2.fromOffset(width or 120, height or 30),
-        BackgroundColor3 = Color3.fromRGB(26, 33, 46),
-        BorderSizePixel = 0,
-        Text = tostring(text or ""),
-        TextColor3 = Color3.fromRGB(240, 245, 255),
-        PlaceholderColor3 = Color3.fromRGB(130, 140, 155),
-        TextSize = 12,
-        Font = Enum.Font.Gotham,
-        ClearTextOnFocus = false
-    }, parent)
-    corner(box, 6)
-    stroke(box, Color3.fromRGB(65, 75, 95), 1)
-    return box
-end
-
-local function scroll(parent, size, position)
-    local s = make("ScrollingFrame", {
-        Size = size,
-        Position = position,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ScrollBarThickness = 4,
-        ScrollBarImageColor3 = Color3.fromRGB(100, 120, 150),
-        CanvasSize = UDim2.new()
-    }, parent)
-    return s
-end
-
-local Screen = make("ScreenGui", {
-    Name = "CanvasMapsV2",
-    ResetOnSpawn = false,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-}, safeCall(function()
-    return gethui()
-end) or PlayerGui)
-
-local Bubble = button(Screen, "CM", function()
-    Main.Visible = not Main.Visible
-end, 48, 48)
-Bubble.Position = UDim2.new(0, 18, 0.5, -24)
-Bubble.BackgroundColor3 = Color3.fromRGB(35, 105, 180)
-Bubble.TextSize = 15
-corner(Bubble, 24)
-
-local Main = make("Frame", {
-    Name = "MainPanel",
-    Size = UDim2.new(0, 780, 0, 540),
-    Position = UDim2.new(0.5, -390, 0.5, -270),
-    BackgroundColor3 = Color3.fromRGB(18, 23, 33),
-    BorderSizePixel = 0,
-    Visible = false
-}, Screen)
-corner(Main, 12)
-stroke(Main, Color3.fromRGB(65, 85, 115), 1)
-
-local Header = make("Frame", {
-    Size = UDim2.new(1, 0, 0, 42),
-    BackgroundColor3 = Color3.fromRGB(25, 33, 47),
-    BorderSizePixel = 0
-}, Main)
-corner(Header, 12)
-
-label(Header, "CANVAS MAPS  /  COR WORLD EDITOR", 14).Position = UDim2.fromOffset(14, 0)
-local Minimize = button(Header, "−", function()
-    Main.Visible = false
-    Bubble.Visible = true
-end, 32, 28)
-Minimize.Position = UDim2.new(1, -76, 0, 7)
-
-local Close = button(Header, "X", function()
-    saveData()
-    Screen:Destroy()
-end, 32, 28)
-Close.Position = UDim2.new(1, -38, 0, 7)
-Close.BackgroundColor3 = Color3.fromRGB(130, 48, 55)
-
-local draggingHeader = false
-local headerDragStart
-local panelStart
-
-Header.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        draggingHeader = true
-        headerDragStart = input.Position
-        panelStart = Main.Position
-    end
+analogKnob.MouseButton1Down:Connect(function()
+	analogActive = true
 end)
 
-UIS.InputChanged:Connect(function(input)
-    if draggingHeader and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - headerDragStart
-        Main.Position = UDim2.new(
-            panelStart.X.Scale,
-            panelStart.X.Offset + delta.X,
-            panelStart.Y.Scale,
-            panelStart.Y.Offset + delta.Y
-        )
-    end
+analogPad.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		analogActive = false
+		analogDir = Vector2.zero
+		analogKnob.Position = UDim2.new(0.5, -15, 0.5, -15)
+	end
 end)
 
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        draggingHeader = false
-    end
+analogPad.InputChanged:Connect(function(input)
+	if analogActive and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
+		local center = analogPad.AbsolutePosition + (analogPad.AbsoluteSize * 0.5)
+		local offset = Vector2.new(input.Position.X - center.X, input.Position.Y - center.Y)
+		local clamped = Vector2.new(math.clamp(offset.X, -45, 45), math.clamp(offset.Y, -10, 10))
+		analogKnob.Position = UDim2.new(0.5, clamped.X - 15, 0.5, clamped.Y - 15)
+		analogDir = Vector2.new(clamped.X / 45, clamped.Y / 10)
+	end
 end)
 
-local Tabs = make("ScrollingFrame", {
-    Size = UDim2.new(1, -20, 0, 38),
-    Position = UDim2.fromOffset(10, 48),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ScrollBarThickness = 3,
-    ScrollingDirection = Enum.ScrollingDirection.X,
-    CanvasSize = UDim2.fromOffset(500, 0)
-}, Main)
-
-local TabLayout = make("UIListLayout", {
-    FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 7),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, Tabs)
-
-local Content = make("Frame", {
-    Size = UDim2.new(1, -20, 1, -98),
-    Position = UDim2.fromOffset(10, 90),
-    BackgroundTransparency = 1
-}, Main)
-
-local Pages = {}
-local TabButtons = {}
-
-for _, name in ipairs({"Canvas", "Setting", "Preview", "Slot"}) do
-    local page = make("Frame", {
-        Name = name,
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        Visible = name == "Canvas"
-    }, Content)
-    Pages[name] = page
-    local tab = button(Tabs, name, function()
-        ActivePage = name
-        for pageName, frame in pairs(Pages) do
-            frame.Visible = pageName == name
-        end
-        for tabName, b in pairs(TabButtons) do
-            b.BackgroundColor3 = tabName == name and Color3.fromRGB(40, 105, 170) or Color3.fromRGB(39, 48, 65)
-        end
-    end, 105, 31)
-    TabButtons[name] = tab
-end
-
-local function setPage(name)
-    ActivePage = name
-    for pageName, frame in pairs(Pages) do
-        frame.Visible = pageName == name
-    end
-    for tabName, b in pairs(TabButtons) do
-        b.BackgroundColor3 = tabName == name and Color3.fromRGB(40, 105, 170) or Color3.fromRGB(39, 48, 65)
-    end
-end
-
-local CanvasPage = Pages.Canvas
-local Toolbar = make("Frame", {
-    Size = UDim2.new(1, 0, 0, 38),
-    BackgroundTransparency = 1
-}, CanvasPage)
-
-local Canvas = make("Frame", {
-    Size = UDim2.new(1, -190, 1, -90),
-    Position = UDim2.fromOffset(0, 43),
-    BackgroundColor3 = Color3.fromRGB(30, 38, 51),
-    BorderSizePixel = 0,
-    ClipsDescendants = true
-}, CanvasPage)
-corner(Canvas, 8)
-stroke(Canvas, Color3.fromRGB(70, 85, 110), 1)
-
-local Grid = make("Frame", {
-    Size = UDim2.fromScale(1, 1),
-    BackgroundTransparency = 1,
-    ZIndex = 1
-}, Canvas)
-
-local GridLines = {}
-
-local function drawGrid()
-    for _, item in ipairs(GridLines) do
-        item:Destroy()
-    end
-    table.clear(GridLines)
-    local spacing = math.max(20, math.floor(40 * Data.settings.zoom))
-    for x = 0, Canvas.AbsoluteSize.X, spacing do
-        local line = make("Frame", {
-            Position = UDim2.fromOffset(x, 0),
-            Size = UDim2.new(0, 1, 1, 0),
-            BackgroundColor3 = Color3.fromRGB(48, 59, 76),
-            BorderSizePixel = 0,
-            ZIndex = 1
-        }, Grid)
-        table.insert(GridLines, line)
-    end
-    for y = 0, Canvas.AbsoluteSize.Y, spacing do
-        local line = make("Frame", {
-            Position = UDim2.fromOffset(0, y),
-            Size = UDim2.new(1, 0, 0, 1),
-            BackgroundColor3 = Color3.fromRGB(48, 59, 76),
-            BorderSizePixel = 0,
-            ZIndex = 1
-        }, Grid)
-        table.insert(GridLines, line)
-    end
-end
-
-local ObjectLayer = make("Frame", {
-    Size = UDim2.fromScale(1, 1),
-    BackgroundTransparency = 1,
-    ZIndex = 2
-}, Canvas)
-
-local Side = make("Frame", {
-    Size = UDim2.new(0, 180, 1, -43),
-    Position = UDim2.new(1, -180, 0, 43),
-    BackgroundColor3 = Color3.fromRGB(24, 31, 44),
-    BorderSizePixel = 0
-}, CanvasPage)
-corner(Side, 8)
-
-label(Side, "OBJECT MANAGER", 12).Position = UDim2.fromOffset(10, 7)
-
-local ToolRow = scroll(Side, UDim2.new(1, -12, 0, 62), UDim2.fromOffset(6, 30))
-ToolRow.ScrollingDirection = Enum.ScrollingDirection.X
-local ToolLayout = make("UIListLayout", {
-    FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 5)
-}, ToolRow)
-
-local ObjectList = scroll(Side, UDim2.new(1, -12, 1, -142), UDim2.fromOffset(6, 100))
-local ObjectListLayout = make("UIListLayout", {
-    Padding = UDim.new(0, 4),
-    SortOrder = Enum.SortOrder.LayoutOrder
-}, ObjectList)
-
-local function objectColor(object)
-    if object.color then
-        local c = object.color
-        if type(c) == "table" then
-            return Color3.fromRGB(
-                math.clamp(tonumber(c[1]) or 180, 0, 255),
-                math.clamp(tonumber(c[2]) or 180, 0, 255),
-                math.clamp(tonumber(c[3]) or 180, 0, 255)
-            )
-        end
-    end
-    local colors = {
-        road = Color3.fromRGB(80, 85, 92),
-        building = Color3.fromRGB(190, 150, 110),
-        field = Color3.fromRGB(100, 155, 75),
-        water = Color3.fromRGB(55, 125, 190),
-        bridge = Color3.fromRGB(145, 125, 100),
-        landmark = Color3.fromRGB(180, 170, 100)
-    }
-    return colors[object.category] or Color3.fromRGB(160, 165, 175)
-end
-
-local function objectPosition(object)
-    local zoom = Data.settings.zoom or 1
-    return Vector2.new(
-        (tonumber(object.x) or 0) * zoom + (Data.settings.offsetX or 0),
-        (tonumber(object.y) or 0) * zoom + (Data.settings.offsetY or 0)
-    )
-end
-
-local function objectSize(object)
-    local zoom = Data.settings.zoom or 1
-    return Vector2.new(
-        math.max(6, (tonumber(object.width) or 40) * zoom),
-        math.max(6, (tonumber(object.height) or 40) * zoom)
-    )
-end
-
-local function clearObjectFrames()
-    for _, frame in pairs(ObjectFrames) do
-        frame:Destroy()
-    end
-    table.clear(ObjectFrames)
-end
-
-local function refreshObjectList()
-    for _, child in ipairs(ObjectList:GetChildren()) do
-        if child:IsA("TextButton") then child:Destroy() end
-    end
-    for index, object in ipairs(Data.objects) do
-        local selected = isSelected(object.id)
-        local item = button(ObjectList, (selected and "✓ " or "") .. object.name .. "  [" .. object.id .. "]", function()
-            selectObject(object.id, MultiSelectMode)
-            refreshAll()
-        end, 155, 29)
-        item.TextXAlignment = Enum.TextXAlignment.Left
-        item.BackgroundColor3 = selected and Color3.fromRGB(45, 100, 155) or Color3.fromRGB(36, 45, 60)
-        item.LayoutOrder = index
-    end
-    ObjectList.CanvasSize = UDim2.fromOffset(0, #Data.objects * 33)
-end
-
-local function startObjectDrag(object, input)
-    if ActiveTool ~= "Select" then return end
-    if not isSelected(object.id) then
-        selectObject(object.id, MultiSelectMode)
-    end
-    ObjectDragging = true
-    DragObject = object
-    DragStart = {
-        pointer = input.Position,
-        positions = {}
-    }
-    for _, selected in ipairs(getSelectedObjects()) do
-        DragStart.positions[selected.id] = {
-            x = selected.x,
-            y = selected.y
-        }
-    end
-end
-
-local function renderObject(object)
-    local pos = objectPosition(object)
-    local size = objectSize(object)
-    local selected = isSelected(object.id)
-    local frame = make("Frame", {
-        Name = object.id,
-        Position = UDim2.fromOffset(pos.X, pos.Y),
-        Size = UDim2.fromOffset(size.X, size.Y),
-        BackgroundColor3 = objectColor(object),
-        BackgroundTransparency = math.clamp(tonumber(object.transparency) or 0, 0, 1),
-        BorderSizePixel = 0,
-        Rotation = tonumber(object.rotation) or 0,
-        ZIndex = 3 + (tonumber(object.layer) or 0)
-    }, ObjectLayer)
-    ObjectFrames[object.id] = frame
-    corner(frame, object.category == "road" and 2 or 4)
-    if selected then
-        stroke(frame, Color3.fromRGB(70, 190, 255), 2)
-    end
-    if object.shape == "turn-left" or object.shape == "turn-right" then
-        local segment = make("Frame", {
-            Size = UDim2.new(0.35, 0, 1, 0),
-            Position = UDim2.new(0.65, 0, 0, 0),
-            BackgroundColor3 = objectColor(object),
-            BorderSizePixel = 0,
-            ZIndex = frame.ZIndex + 1
-        }, frame)
-        corner(segment, 2)
-    end
-    local text = make("TextLabel", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        Text = object.shortName or "",
-        TextColor3 = Color3.fromRGB(255, 255, 255),
-        TextSize = 9,
-        Font = Enum.Font.GothamBold,
-        TextWrapped = true,
-        ZIndex = frame.ZIndex + 2
-    }, frame)
-    frame.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            startObjectDrag(object, input)
-        end
-    end)
-end
-
-local function renderCanvas()
-    clearObjectFrames()
-    drawGrid()
-    for _, object in ipairs(Data.objects) do
-        renderObject(object)
-    end
-end
-
-local function refreshAll()
-    renderCanvas()
-    refreshObjectList()
-end
-
-local Catalog = {
-    {
-        name = "Jalan Tanah Lurus",
-        shortName = "TANAH",
-        category = "road",
-        shape = "straight",
-        width = 100,
-        height = 24,
-        color = {115, 95, 70}
-    },
-    {
-        name = "Jalan Tanah Belok Kiri",
-        shortName = "T-KIRI",
-        category = "road",
-        shape = "turn-left",
-        width = 75,
-        height = 75,
-        color = {115, 95, 70}
-    },
-    {
-        name = "Jalan Tanah Belok Kanan",
-        shortName = "T-KANAN",
-        category = "road",
-        shape = "turn-right",
-        width = 75,
-        height = 75,
-        color = {115, 95, 70}
-    },
-    {
-        name = "Paving Lurus",
-        shortName = "PAVING",
-        category = "road",
-        shape = "straight",
-        width = 100,
-        height = 26,
-        color = {155, 155, 150}
-    },
-    {
-        name = "Paving Belok Kiri",
-        shortName = "P-KIRI",
-        category = "road",
-        shape = "turn-left",
-        width = 75,
-        height = 75,
-        color = {155, 155, 150}
-    },
-    {
-        name = "Paving Belok Kanan",
-        shortName = "P-KANAN",
-        category = "road",
-        shape = "turn-right",
-        width = 75,
-        height = 75,
-        color = {155, 155, 150}
-    },
-    {
-        name = "Aspal Dua Jalur",
-        shortName = "ASPAL",
-        category = "road",
-        shape = "straight",
-        width = 120,
-        height = 36,
-        color = {55, 58, 65}
-    },
-    {
-        name = "Aspal Belok Kiri",
-        shortName = "A-KIRI",
-        category = "road",
-        shape = "turn-left",
-        width = 85,
-        height = 85,
-        color = {55, 58, 65}
-    },
-    {
-        name = "Aspal Belok Kanan",
-        shortName = "A-KANAN",
-        category = "road",
-        shape = "turn-right",
-        width = 85,
-        height = 85,
-        color = {55, 58, 65}
-    },
-    {
-        name = "Rumah Kecil",
-        shortName = "RUMAH",
-        category = "building",
-        addressType = "Rumah",
-        width = 48,
-        height = 42,
-        color = {190, 145, 105}
-    },
-    {
-        name = "Rumah Besar",
-        shortName = "R-BESAR",
-        category = "building",
-        addressType = "Rumah",
-        width = 70,
-        height = 60,
-        color = {180, 135, 100}
-    },
-    {
-        name = "Toko",
-        shortName = "TOKO",
-        category = "building",
-        addressType = "Toko",
-        width = 55,
-        height = 45,
-        color = {100, 155, 190}
-    },
-    {
-        name = "Pasar",
-        shortName = "PASAR",
-        category = "building",
-        addressType = "Pasar",
-        width = 90,
-        height = 65,
-        color = {175, 135, 90}
-    },
-    {
-        name = "Sekolah",
-        shortName = "SEKOLAH",
-        category = "building",
-        addressType = "Sekolah",
-        width = 100,
-        height = 75,
-        color = {190, 170, 115}
-    },
-    {
-        name = "Rumah Sakit",
-        shortName = "RS",
-        category = "building",
-        addressType = "Rumah Sakit",
-        width = 105,
-        height = 80,
-        color = {210, 210, 215}
-    },
-    {
-        name = "Kantor",
-        shortName = "KANTOR",
-        category = "building",
-        addressType = "Kantor",
-        width = 80,
-        height = 65,
-        color = {120, 145, 175}
-    },
-    {
-        name = "Masjid",
-        shortName = "MASJID",
-        category = "building",
-        addressType = "Tempat Ibadah",
-        width = 75,
-        height = 65,
-        color = {105, 165, 135}
-    },
-    {
-        name = "Gudang",
-        shortName = "GUDANG",
-        category = "building",
-        addressType = "Gudang",
-        width = 85,
-        height = 60,
-        color = {135, 125, 110}
-    },
-    {
-        name = "Sawah",
-        shortName = "SAWAH",
-        category = "field",
-        addressType = "Sawah",
-        width = 120,
-        height = 90,
-        color = {90, 145, 75}
-    },
-    {
-        name = "Kebun",
-        shortName = "KEBUN",
-        category = "field",
-        addressType = "Kebun",
-        width = 100,
-        height = 80,
-        color = {65, 125, 65}
-    },
-    {
-        name = "Sungai",
-        shortName = "SUNGAI",
-        category = "water",
-        addressType = "Sungai",
-        width = 150,
-        height = 32,
-        color = {55, 130, 190}
-    },
-    {
-        name = "Danau",
-        shortName = "DANAU",
-        category = "water",
-        addressType = "Danau",
-        width = 115,
-        height = 90,
-        color = {45, 120, 185}
-    },
-    {
-        name = "Jembatan",
-        shortName = "JEMBATAN",
-        category = "bridge",
-        addressType = "Jembatan",
-        width = 100,
-        height = 35,
-        color = {145, 125, 100}
-    },
-    {
-        name = "Landmark",
-        shortName = "LANDMARK",
-        category = "landmark",
-        addressType = "Landmark",
-        width = 50,
-        height = 50,
-        color = {190, 170, 70}
-    },
-    {
-        name = "Taman",
-        shortName = "TAMAN",
-        category = "field",
-        addressType = "Taman",
-        width = 90,
-        height = 75,
-        color = {65, 145, 85}
-    },
-    {
-        name = "Parkiran",
-        shortName = "PARKIR",
-        category = "landmark",
-        addressType = "Parkiran",
-        width = 100,
-        height = 65,
-        color = {110, 115, 125}
-    }
-}
-
-local function addObject(template)
-    local object = clone(template)
-    object.id = newId()
-    object.name = template.name
-    object.x = 80
-    object.y = 80
-    object.rotation = 0
-    object.layer = 1
-    object.transparency = Data.settings.transparency or 0
-    object.address = {
-        type = template.addressType or template.name,
-        name = template.name,
-        description = "",
-        code = object.id
-    }
-    object.width = template.width or 40
-    object.height = template.height or 40
-    object.depth = 10
-    table.insert(Data.objects, object)
-    clearSelection()
-    Selected[object.id] = true
-    EditingObject = object
-    saveData()
-    refreshAll()
-end
-
-local function deleteSelected()
-    local keep = {}
-    for _, object in ipairs(Data.objects) do
-        if not Selected[object.id] then
-            table.insert(keep, object)
-        end
-    end
-    Data.objects = keep
-    clearSelection()
-    saveData()
-    refreshAll()
-end
-
-local function duplicateSelected()
-    local originals = getSelectedObjects()
-    clearSelection()
-    for _, object in ipairs(originals) do
-        local copy = clone(object)
-        copy.id = newId()
-        copy.x += 30
-        copy.y += 30
-        table.insert(Data.objects, copy)
-        Selected[copy.id] = true
-    end
-    EditingObject = getSelectedObjects()[1]
-    saveData()
-    refreshAll()
-end
-
-local function moveSelected(dx, dy)
-    for _, object in ipairs(getSelectedObjects()) do
-        object.x += dx
-        object.y += dy
-    end
-    saveData()
-    refreshAll()
-end
-
-local function rotateSelected(degrees)
-    for _, object in ipairs(getSelectedObjects()) do
-        object.rotation = ((object.rotation or 0) + degrees) % 360
-    end
-    saveData()
-    refreshAll()
-end
-
-local function buildToolbar()
-    local actions = {
-        {"Objek", function()
-            setPage("Canvas")
-            CatalogPanel.Visible = not CatalogPanel.Visible
-        end},
-        {"Select", function()
-            ActiveTool = "Select"
-        end},
-        {"Multi", function()
-            MultiSelectMode = not MultiSelectMode
-            MultiButton.BackgroundColor3 = MultiSelectMode and Color3.fromRGB(45, 115, 170) or Color3.fromRGB(39, 48, 65)
-        end},
-        {"Hapus", deleteSelected},
-        {"Duplikat", duplicateSelected},
-        {"Reset", function()
-            if #Data.objects == 0 then return end
-            Data.objects = {}
-            clearSelection()
-            saveData()
-            refreshAll()
-        end},
-        {"Putar 90°", function()
-            rotateSelected(90)
-        end},
-        {"Simpan", function()
-            saveData()
-        end}
-    }
-    for _, action in ipairs(actions) do
-        local b = button(Toolbar, action[1], action[2], 82, 32)
-        b.Parent = Toolbar
-    end
-end
-
-local MultiButton = button(Toolbar, "Multi", function()
-    MultiSelectMode = not MultiSelectMode
-    MultiButton.BackgroundColor3 = MultiSelectMode and Color3.fromRGB(45, 115, 170) or Color3.fromRGB(39, 48, 65)
-end, 65, 32)
-MultiButton.Position = UDim2.fromOffset(0, 0)
-
-local CatalogPanel = make("Frame", {
-    Size = UDim2.new(0, 260, 1, -43),
-    Position = UDim2.fromOffset(0, 43),
-    BackgroundColor3 = Color3.fromRGB(22, 29, 42),
-    BorderSizePixel = 0,
-    Visible = false,
-    ZIndex = 20
-}, CanvasPage)
-corner(CatalogPanel, 8)
-stroke(CatalogPanel, Color3.fromRGB(75, 90, 115), 1)
-
-label(CatalogPanel, "KATALOG OBJEK", 13).Position = UDim2.fromOffset(10, 7)
-
-local CategoryScroll = scroll(CatalogPanel, UDim2.new(1, -12, 0, 34), UDim2.fromOffset(6, 30))
-CategoryScroll.ScrollingDirection = Enum.ScrollingDirection.X
-local CategoryLayout = make("UIListLayout", {
-    FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4)
-}, CategoryScroll)
-
-local CatalogList = scroll(CatalogPanel, UDim2.new(1, -12, 1, -74), UDim2.fromOffset(6, 68))
-local CatalogLayout = make("UIListLayout", {
-    Padding = UDim.new(0, 4)
-}, CatalogList)
-
-local function refreshCatalog()
-    for _, child in ipairs(CatalogList:GetChildren()) do
-        if child:IsA("TextButton") then child:Destroy() end
-    end
-    local count = 0
-    for _, item in ipairs(Catalog) do
-        if CurrentCategory == "All" or item.category == CurrentCategory then
-            count += 1
-            local b = button(CatalogList, item.name, function()
-                addObject(item)
-            end, 230, 32)
-            b.TextXAlignment = Enum.TextXAlignment.Left
-            b.LayoutOrder = count
-        end
-    end
-    CatalogList.CanvasSize = UDim2.fromOffset(0, count * 36)
-end
-
-for _, category in ipairs({
-    {"Semua", "All"},
-    {"Jalan", "road"},
-    {"Bangunan", "building"},
-    {"Lahan", "field"},
-    {"Air", "water"},
-    {"Jembatan", "bridge"},
-    {"Lainnya", "landmark"}
-}) do
-    local b = button(CategoryScroll, category[1], function()
-        CurrentCategory = category[2]
-        refreshCatalog()
-    end, 72, 28)
-end
-
-refreshCatalog()
-
-local Movement = make("Frame", {
-    Size = UDim2.new(1, -190, 0, 42),
-    Position = UDim2.new(0, 0, 1, -43),
-    BackgroundTransparency = 1
-}, CanvasPage)
-
-local function movementButton(text, x, y, dx, dy)
-    local b = button(Movement, text, function()
-        moveSelected(dx, dy)
-    end, 35, 30)
-    b.Position = UDim2.fromOffset(x, y)
-    return b
-end
-
-movementButton("↑", 42, 0, 0, -10)
-movementButton("↓", 42, 0, 0, 10).Position = UDim2.fromOffset(42, 0)
-movementButton("←", 4, 0, -10, 0)
-movementButton("→", 80, 0, 10, 0)
-
-local function makeField(parent, title, value, y, callback)
-    local l = label(parent, title, 11)
-    l.Position = UDim2.fromOffset(10, y)
-    l.Size = UDim2.fromOffset(110, 28)
-    local box = textbox(parent, value, 120, 27)
-    box.Position = UDim2.fromOffset(125, y)
-    box.FocusLost:Connect(function()
-        local n = tonumber(box.Text)
-        if n and callback then callback(n) end
-    end)
-    return box
-end
-
-local SettingPage = Pages.Setting
-local SettingPanel = make("Frame", {
-    Size = UDim2.new(1, 0, 1, 0),
-    BackgroundColor3 = Color3.fromRGB(24, 31, 44),
-    BorderSizePixel = 0
-}, SettingPage)
-corner(SettingPanel, 8)
-
-label(SettingPanel, "PENGATURAN PETA", 14).Position = UDim2.fromOffset(12, 8)
-
-makeField(SettingPanel, "Panjang peta", Data.settings.length, 42, function(v)
-    Data.settings.length = math.max(1, v)
-    saveData()
+analogRotLeft.MouseButton1Click:Connect(function()
+	moveSelectedBy(0, 0, -15, 0)
 end)
 
-makeField(SettingPanel, "Lebar peta", Data.settings.width, 76, function(v)
-    Data.settings.width = math.max(1, v)
-    saveData()
+analogRotRight.MouseButton1Click:Connect(function()
+	moveSelectedBy(0, 0, 15, 0)
 end)
 
-makeField(SettingPanel, "Tinggi peta", Data.settings.height, 110, function(v)
-    Data.settings.height = math.max(1, v)
-    saveData()
+RunService.Heartbeat:Connect(function(dt)
+	if analogActive and analogDir.Magnitude > 0.1 then
+		local speed = canvasSettings.jarakLangkah * 4 * dt
+		moveSelectedBy(analogDir.X * speed, analogDir.Y * speed, 0, 0)
+	end
 end)
 
-makeField(SettingPanel, "Skala editor", Data.settings.scale, 144, function(v)
-    Data.settings.scale = math.max(0.1, v)
-    Data.settings.zoom = math.clamp(v, 0.2, 3)
-    refreshAll()
-    saveData()
+objBtn.MouseButton1Click:Connect(function()
+	shapePanel.Visible = not shapePanel.Visible
 end)
 
-makeField(SettingPanel, "Luas peta", Data.settings.area, 178, function(v)
-    Data.settings.area = math.max(1, v)
-    saveData()
+kotakBtn.MouseButton1Click:Connect(function()
+	local newId = spawnObj(nil)
+	rebuildListObj()
+	selectedIds = { [newId] = true }
+	refreshSelection()
 end)
 
-makeField(SettingPanel, "Transparansi", Data.settings.transparency, 212, function(v)
-    Data.settings.transparency = math.clamp(v, 0, 1)
-    for _, object in ipairs(Data.objects) do
-        if Selected[object.id] then
-            object.transparency = Data.settings.transparency
-        end
-    end
-    refreshAll()
-    saveData()
+listObjBtn.MouseButton1Click:Connect(function()
+	listObjPanel.Visible = not listObjPanel.Visible
+	rebuildListObj()
 end)
 
-local movementLabel = label(SettingPanel, "Mode kontrol", 11)
-movementLabel.Position = UDim2.fromOffset(10, 250)
-
-local ButtonMode = button(SettingPanel, "Tombol", function()
-    Data.settings.movement = "Buttons"
-    ButtonMode.BackgroundColor3 = Color3.fromRGB(45, 110, 170)
-    AnalogMode.BackgroundColor3 = Color3.fromRGB(39, 48, 65)
-    saveData()
-end, 100, 30)
-ButtonMode.Position = UDim2.fromOffset(125, 250)
-
-local AnalogMode = button(SettingPanel, "Analog", function()
-    Data.settings.movement = "Analog"
-    AnalogMode.BackgroundColor3 = Color3.fromRGB(45, 110, 170)
-    ButtonMode.BackgroundColor3 = Color3.fromRGB(39, 48, 65)
-    saveData()
-end, 100, 30)
-AnalogMode.Position = UDim2.fromOffset(235, 250)
-
-local ObjectDataPage = make("Frame", {
-    Size = UDim2.new(0, 300, 1, 0),
-    Position = UDim2.new(1, -300, 0, 0),
-    BackgroundColor3 = Color3.fromRGB(22, 29, 42),
-    BorderSizePixel = 0,
-    Visible = false,
-    ZIndex = 15
-}, CanvasPage)
-corner(ObjectDataPage, 8)
-
-label(ObjectDataPage, "DATA OBJEK TERPILIH", 13).Position = UDim2.fromOffset(10, 8)
-
-local DataFields = make("Frame", {
-    Size = UDim2.new(1, -12, 1, -44),
-    Position = UDim2.fromOffset(6, 38),
-    BackgroundTransparency = 1
-}, ObjectDataPage)
-
-local function applyToSelection(key, value)
-    for _, object in ipairs(getSelectedObjects()) do
-        if key == "addressName" then
-            object.address = object.address or {}
-            object.address.name = tostring(value)
-        elseif key == "addressType" then
-            object.address = object.address or {}
-            object.address.type = tostring(value)
-        elseif key == "addressDescription" then
-            object.address = object.address or {}
-            object.address.description = tostring(value)
-        elseif key == "color" then
-            object.color = value
-        else
-            object[key] = value
-        end
-    end
-    saveData()
-    refreshAll()
-end
-
-local function refreshObjectData()
-    for _, child in ipairs(DataFields:GetChildren()) do
-        child:Destroy()
-    end
-    local selected = getSelectedObjects()
-    if #selected == 0 then
-        label(DataFields, "Pilih objek untuk mengedit datanya.", 12).Position = UDim2.fromOffset(8, 10)
-        return
-    end
-    local first = selected[1]
-    local y = 0
-    local function field(title, key, value, convert)
-        local l = label(DataFields, title, 10)
-        l.Position = UDim2.fromOffset(5, y)
-        l.Size = UDim2.fromOffset(105, 26)
-        local box = textbox(DataFields, value, 155, 26)
-        box.Position = UDim2.fromOffset(115, y)
-        box.FocusLost:Connect(function()
-            local v = convert and convert(box.Text) or box.Text
-            if v ~= nil then
-                applyToSelection(key, v)
-            end
-        end)
-        y += 32
-    end
-    field("Nama", "name", first.name)
-    field("Panjang", "width", first.width, tonumber)
-    field("Lebar", "height", first.height, tonumber)
-    field("Tinggi", "depth", first.depth or 10, tonumber)
-    field("Rotasi", "rotation", first.rotation or 0, tonumber)
-    field("Alamat", "addressName", first.address and first.address.name or "")
-    field("Jenis alamat", "addressType", first.address and first.address.type or "")
-    field("Deskripsi", "addressDescription", first.address and first.address.description or "")
-    field("Layer", "layer", first.layer or 1, tonumber)
-
-    local colorTitle = label(DataFields, "Warna RGB", 10)
-    colorTitle.Position = UDim2.fromOffset(5, y)
-    local red = textbox(DataFields, first.color and first.color[1] or 160, 42, 26)
-    local green = textbox(DataFields, first.color and first.color[2] or 160, 42, 26)
-    local blue = textbox(DataFields, first.color and first.color[3] or 160, 42, 26)
-    red.Position = UDim2.fromOffset(115, y)
-    green.Position = UDim2.fromOffset(161, y)
-    blue.Position = UDim2.fromOffset(207, y)
-    local function setRGB()
-        local r, g, b = tonumber(red.Text), tonumber(green.Text), tonumber(blue.Text)
-        if r and g and b then
-            applyToSelection("color", {
-                math.clamp(r, 0, 255),
-                math.clamp(g, 0, 255),
-                math.clamp(b, 0, 255)
-            })
-        end
-    end
-    red.FocusLost:Connect(setRGB)
-    green.FocusLost:Connect(setRGB)
-    blue.FocusLost:Connect(setRGB)
-end
-
-local DataButton = button(Side, "Data Objek", function()
-    ObjectDataPage.Visible = not ObjectDataPage.Visible
-    refreshObjectData()
-end, 155, 30)
-DataButton.Position = UDim2.new(0, 8, 1, -37)
-
-local PreviewPage = Pages.Preview
-local PreviewCanvas = make("Frame", {
-    Size = UDim2.new(1, 0, 1, -42),
-    BackgroundColor3 = Color3.fromRGB(30, 38, 51),
-    BorderSizePixel = 0,
-    ClipsDescendants = true
-}, PreviewPage)
-corner(PreviewCanvas, 8)
-
-local PreviewTitle = label(PreviewPage, "PREVIEW PETA", 13)
-PreviewTitle.Size = UDim2.new(1, 0, 0, 32)
-
-local PreviewObjects = make("Frame", {
-    Size = UDim2.fromScale(1, 1),
-    BackgroundTransparency = 1
-}, PreviewCanvas)
-
-local function refreshPreview()
-    PreviewObjects:ClearAllChildren()
-    for _, object in ipairs(Data.objects) do
-        local pos = objectPosition(object)
-        local size = objectSize(object)
-        local frame = make("Frame", {
-            Position = UDim2.fromOffset(pos.X, pos.Y),
-            Size = UDim2.fromOffset(size.X, size.Y),
-            BackgroundColor3 = objectColor(object),
-            BackgroundTransparency = math.clamp(tonumber(object.transparency) or 0, 0, 1),
-            BorderSizePixel = 0,
-            Rotation = object.rotation or 0
-        }, PreviewObjects)
-        corner(frame, 3)
-        make("TextLabel", {
-            Size = UDim2.fromScale(1, 1),
-            BackgroundTransparency = 1,
-            Text = object.shortName or object.name,
-            TextColor3 = Color3.new(1, 1, 1),
-            TextSize = 9,
-            TextWrapped = true,
-            Font = Enum.Font.Gotham
-        }, frame)
-    end
-end
-
-local PreviewRefresh = button(PreviewPage, "Perbarui Preview", refreshPreview, 140, 30)
-PreviewRefresh.Position = UDim2.new(1, -145, 0, 0)
-
-local SlotPage = Pages.Slot
-local SlotPanel = make("Frame", {
-    Size = UDim2.fromScale(1, 1),
-    BackgroundColor3 = Color3.fromRGB(24, 31, 44),
-    BorderSizePixel = 0
-}, SlotPage)
-corner(SlotPanel, 8)
-
-label(SlotPanel, "PENYIMPANAN PETA", 14).Position = UDim2.fromOffset(12, 8)
-
-local SlotName = textbox(SlotPanel, "Map Slot", 180, 30)
-SlotName.Position = UDim2.fromOffset(12, 42)
-
-local SlotList = scroll(SlotPanel, UDim2.new(1, -24, 1, -130), UDim2.fromOffset(12, 82))
-local SlotLayout = make("UIListLayout", {
-    Padding = UDim.new(0, 6)
-}, SlotList)
-
-local function saveSlot()
-    local name = SlotName.Text
-    if name == "" then name = "Slot " .. tostring(#Data.slots + 1) end
-    Data.slots[name] = clone({
-        title = Data.title,
-        settings = Data.settings,
-        objects = Data.objects,
-        roadNodes = Data.roadNodes,
-        roadEdges = Data.roadEdges,
-        nextObjectId = Data.nextObjectId
-    })
-    saveData()
-end
-
-local function loadSlot(name)
-    local slot = Data.slots[name]
-    if not slot then return end
-    Data.title = slot.title or Data.title
-    Data.settings = slot.settings or Data.settings
-    Data.objects = slot.objects or {}
-    Data.roadNodes = slot.roadNodes or {}
-    Data.roadEdges = slot.roadEdges or {}
-    Data.nextObjectId = slot.nextObjectId or Data.nextObjectId
-    clearSelection()
-    saveData()
-    refreshAll()
-end
-
-local function deleteSlot(name)
-    Data.slots[name] = nil
-    saveData()
-    refreshSlots()
-end
-
-function refreshSlots()
-    for _, child in ipairs(SlotList:GetChildren()) do
-        if child:IsA("Frame") then child:Destroy() end
-    end
-    local index = 0
-    for name in pairs(Data.slots) do
-        index += 1
-        local row = make("Frame", {
-            Size = UDim2.new(1, -4, 0, 38),
-            BackgroundColor3 = Color3.fromRGB(35, 44, 60),
-            BorderSizePixel = 0,
-            LayoutOrder = index
-        }, SlotList)
-        corner(row, 6)
-        local l = label(row, name, 11)
-        l.Position = UDim2.fromOffset(8, 0)
-        l.Size = UDim2.new(1, -150, 1, 0)
-        local load = button(row, "Muat", function()
-            loadSlot(name)
-        end, 55, 27)
-        load.Position = UDim2.new(1, -120, 0, 5)
-        local del = button(row, "Hapus", function()
-            deleteSlot(name)
-        end, 55, 27)
-        del.Position = UDim2.new(1, -60, 0, 5)
-        del.BackgroundColor3 = Color3.fromRGB(125, 48, 55)
-    end
-    SlotList.CanvasSize = UDim2.fromOffset(0, index * 44)
-end
-
-local SaveSlotButton = button(SlotPanel, "Simpan Slot", saveSlot, 110, 30)
-SaveSlotButton.Position = UDim2.fromOffset(205, 42)
-
-local ExportButton = button(SlotPanel, "Export JSON", function()
-    local encoded = safeCall(function()
-        return HttpService:JSONEncode(Data)
-    end)
-    if encoded then
-        if setclipboard then
-            pcall(setclipboard, encoded)
-        end
-    end
-end, 110, 30)
-ExportButton.Position = UDim2.fromOffset(325, 42)
-
-local ImportButton = button(SlotPanel, "Import JSON", function()
-    if not getclipboard then return end
-    local raw = safeCall(getclipboard)
-    if not raw then return end
-    local imported = safeCall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if type(imported) ~= "table" or type(imported.objects) ~= "table" then return end
-    Data = imported
-    Data.version = 2
-    Data.settings = Data.settings or defaultMap().settings
-    Data.slots = Data.slots or {}
-    Data.roadNodes = Data.roadNodes or {}
-    Data.roadEdges = Data.roadEdges or {}
-    Data.nextObjectId = Data.nextObjectId or 1
-    clearSelection()
-    saveData()
-    refreshAll()
-    refreshSlots()
-end, 110, 30)
-ImportButton.Position = UDim2.fromOffset(445, 42)
-
-local function createRoadNode(x, y)
-    local id = "NODE-" .. HttpService:GenerateGUID(false)
-    local node = {
-        id = id,
-        x = x,
-        y = y
-    }
-    table.insert(Data.roadNodes, node)
-    return node
-end
-
-local function connectRoadNodes(a, b, roadType)
-    local edge = {
-        id = "EDGE-" .. HttpService:GenerateGUID(false),
-        from = a.id,
-        to = b.id,
-        type = roadType or "road"
-    }
-    table.insert(Data.roadEdges, edge)
-    return edge
-end
-
-local function createRoadNetworkForObject(object)
-    if object.category ~= "road" then return end
-    local a = createRoadNode(object.x, object.y)
-    local b = createRoadNode(object.x + object.width, object.y + object.height)
-    connectRoadNodes(a, b, object.name)
-    object.roadNodeStart = a.id
-    object.roadNodeEnd = b.id
-end
-
-local oldAddObject = addObject
-addObject = function(template)
-    oldAddObject(template)
-    local object = EditingObject
-    if object then
-        createRoadNetworkForObject(object)
-        saveData()
-    end
-end
-
-local function updateCanvasInput(input)
-    if not ObjectDragging or not DragObject or not DragStart then return end
-    local delta = input.Position - DragStart.pointer
-    local zoom = math.max(0.1, Data.settings.zoom or 1)
-    for _, object in ipairs(getSelectedObjects()) do
-        local original = DragStart.positions[object.id]
-        if original then
-            object.x = original.x + delta.X / zoom
-            object.y = original.y + delta.Y / zoom
-        end
-    end
-    renderCanvas()
-end
-
-UIS.InputChanged:Connect(function(input)
-    if ObjectDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        updateCanvasInput(input)
-    end
+dataObjBtn.MouseButton1Click:Connect(function()
+	dataObjPanel.Visible = not dataObjPanel.Visible
+	refreshSelection()
 end)
 
-UIS.InputEnded:Connect(function(input)
-    if ObjectDragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-        ObjectDragging = false
-        DragObject = nil
-        DragStart = nil
-        saveData()
-        refreshAll()
-    end
+applyDataBtn.MouseButton1Click:Connect(function()
+	local w = tonumber(widthBox.Text)
+	local h = tonumber(heightBox.Text)
+	local d = tonumber(diameterBox.Text)
+	local rStr, gStr, bStr = string.match(colorBox.Text, "^%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*$")
+	local r, g, b = tonumber(rStr), tonumber(gStr), tonumber(bStr)
+
+	for id in pairs(selectedIds) do
+		local it = objects[id]
+		if it then
+			if w then
+				it.frame.Size = UDim2.new(0, math.clamp(w, 20, 600), 0, it.frame.Size.Y.Offset)
+			end
+			if h then
+				it.frame.Size = UDim2.new(0, it.frame.Size.X.Offset, 0, math.clamp(h, 20, 600))
+			end
+			if d then
+				it.data.diameter = math.clamp(d, 20, 1500)
+			end
+			if r and g and b then
+				local col = Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
+				it.frame.BackgroundColor3 = col
+				it.ring.BackgroundColor3 = col
+				it.ringStroke.Color = col
+			end
+			syncRing(it)
+		end
+	end
+	rebuildListObj()
+	updateDistanceReadout()
 end)
 
-Canvas.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton2 then
-        CanvasDragging = true
-        DragStart = {
-            pointer = input.Position,
-            offsetX = Data.settings.offsetX,
-            offsetY = Data.settings.offsetY
-        }
-    end
+delBtn.MouseButton1Click:Connect(function()
+	for id in pairs(selectedIds) do
+		local it = objects[id]
+		if it then
+			it.frame:Destroy()
+			it.ring:Destroy()
+			objects[id] = nil
+		end
+		selectedIds[id] = nil
+	end
+	rebuildListObj()
+	refreshSelection()
 end)
 
-UIS.InputChanged:Connect(function(input)
-    if CanvasDragging and input.UserInputType == Enum.UserInputType.MouseMovement and DragStart then
-        local delta = input.Position - DragStart.pointer
-        Data.settings.offsetX = DragStart.offsetX + delta.X
-        Data.settings.offsetY = DragStart.offsetY + delta.Y
-        renderCanvas()
-    end
+resetBtn.MouseButton1Click:Connect(function()
+	for id, it in pairs(objects) do
+		it.frame:Destroy()
+		it.ring:Destroy()
+		objects[id] = nil
+	end
+	selectedIds = {}
+	counter = 0
+	rebuildListObj()
+	refreshSelection()
 end)
 
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton2 then
-        CanvasDragging = false
-        DragStart = nil
-        saveData()
-    end
-end)
-
-Canvas.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseWheel then
-        local direction = input.Position.Z
-        Data.settings.zoom = math.clamp((Data.settings.zoom or 1) + direction * 0.1, 0.2, 3)
-        refreshAll()
-    end
-end)
-
-local Analog = make("Frame", {
-    Size = UDim2.fromOffset(90, 90),
-    Position = UDim2.new(1, -100, 1, -100),
-    BackgroundColor3 = Color3.fromRGB(35, 45, 60),
-    BackgroundTransparency = 0.15,
-    BorderSizePixel = 0,
-    Visible = Data.settings.movement == "Analog",
-    ZIndex = 10
-}, CanvasPage)
-corner(Analog, 45)
-stroke(Analog, Color3.fromRGB(90, 110, 140), 1)
-
-local AnalogKnob = make("Frame", {
-    Size = UDim2.fromOffset(32, 32),
-    Position = UDim2.new(0.5, -16, 0.5, -16),
-    BackgroundColor3 = Color3.fromRGB(70, 125, 185),
-    BorderSizePixel = 0,
-    ZIndex = 11
-}, Analog)
-corner(AnalogKnob, 20)
-
-local AnalogActive = false
-local AnalogOrigin
-
-Analog.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        AnalogActive = true
-        AnalogOrigin = Analog.AbsolutePosition + Analog.AbsoluteSize / 2
-    end
-end)
-
-UIS.InputChanged:Connect(function(input)
-    if not AnalogActive then return end
-    if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-    local delta = input.Position - AnalogOrigin
-    local limit = 27
-    local x = math.clamp(delta.X, -limit, limit)
-    local y = math.clamp(delta.Y, -limit, limit)
-    AnalogKnob.Position = UDim2.new(0.5, x - 16, 0.5, y - 16)
-    if math.abs(x) > 8 or math.abs(y) > 8 then
-        moveSelected(x / limit * 2, y / limit * 2)
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        AnalogActive = false
-        AnalogKnob.Position = UDim2.new(0.5, -16, 0.5, -16)
-    end
-end)
-
-local function updateMovementMode()
-    Analog.Visible = Data.settings.movement == "Analog"
-    Movement.Visible = Data.settings.movement ~= "Analog"
+local function serializeObjects()
+	local out = {}
+	for _, it in pairs(objects) do
+		table.insert(out, {
+			id = it.data.id,
+			shape = it.data.shape,
+			alamat = it.data.alamat,
+			kodeAlamat = it.data.kodeAlamat,
+			kategori = it.data.kategori,
+			x = math.floor(it.frame.Position.X.Offset),
+			y = math.floor(it.frame.Position.Y.Offset),
+			panjang = math.floor(it.frame.Size.X.Offset),
+			lebar = math.floor(it.frame.Size.Y.Offset),
+			diameter = math.floor(it.data.diameter),
+			rotasi = it.data.rotasi,
+			warna = {
+				math.floor(it.frame.BackgroundColor3.R * 255),
+				math.floor(it.frame.BackgroundColor3.G * 255),
+				math.floor(it.frame.BackgroundColor3.B * 255)
+			}
+		})
+	end
+	return out
 end
 
-local function refreshAllPages()
-    refreshAll()
-    refreshObjectData()
-    refreshPreview()
-    refreshSlots()
-    updateMovementMode()
+local function loadObjects(list)
+	for id, it in pairs(objects) do
+		it.frame:Destroy()
+		it.ring:Destroy()
+		objects[id] = nil
+	end
+	selectedIds = {}
+	counter = 0
+	for _, item in ipairs(list or {}) do
+		spawnObj(item)
+	end
+	rebuildListObj()
+	refreshSelection()
 end
 
-local originalRefreshAll = refreshAll
-refreshAll = function()
-    originalRefreshAll()
-    if ObjectDataPage.Visible then
-        refreshObjectData()
-    end
+local settingPage = Instance.new("ScrollingFrame")
+settingPage.Size = UDim2.new(1, 0, 1, 0)
+settingPage.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+settingPage.BorderSizePixel = 0
+settingPage.ScrollBarThickness = 3
+settingPage.CanvasSize = UDim2.new(0, 0, 0, 390)
+settingPage.Parent = pages["Setting"]
+Instance.new("UICorner", settingPage).CornerRadius = UDim.new(0, 8)
+
+local function makeSetField(lblTxt, val, yPos)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(0.48, 0, 0, 28)
+	l.Position = UDim2.new(0, 10, 0, yPos)
+	l.BackgroundTransparency = 1
+	l.Text = lblTxt
+	l.TextColor3 = Color3.fromRGB(225, 232, 242)
+	l.TextSize = 11
+	l.Font = Enum.Font.GothamBold
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = settingPage
+
+	local b = Instance.new("TextBox")
+	b.Size = UDim2.new(0.46, 0, 0, 28)
+	b.Position = UDim2.new(0.51, 0, 0, yPos)
+	b.BackgroundColor3 = Color3.fromRGB(16, 19, 24)
+	b.Text = tostring(val)
+	b.TextColor3 = Color3.fromRGB(245, 248, 252)
+	b.TextSize = 12
+	b.Font = Enum.Font.Gotham
+	b.BorderSizePixel = 0
+	b.Parent = settingPage
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	return b
 end
 
-local function updateCanvasSize()
-    task.wait(0.1)
-    drawGrid()
-    renderCanvas()
+local pBox = makeSetField("Panjang Peta", canvasSettings.panjang, 10)
+local lBox = makeSetField("Lebar Peta", canvasSettings.lebar, 44)
+local tBox = makeSetField("Tinggi Peta", canvasSettings.tinggi, 78)
+local sBox = makeSetField("Skala Peta", canvasSettings.skala, 112)
+local trBox = makeSetField("Transparan (0-0.9)", canvasSettings.transparan, 146)
+local jrBox = makeSetField("Jarak Langkah", canvasSettings.jarakLangkah, 180)
+local dmBox = makeSetField("Diameter Default", canvasSettings.diameterDefault, 214)
+local slBox = makeSetField("Slot Aktif", canvasSettings.slotTerpilih, 248)
+
+local luasLbl = Instance.new("TextLabel")
+luasLbl.Size = UDim2.new(1, -20, 0, 28)
+luasLbl.Position = UDim2.new(0, 10, 0, 282)
+luasLbl.BackgroundColor3 = Color3.fromRGB(18, 22, 28)
+luasLbl.Text = string.format("Luas: %d | Jarak: %d | Diameter: %d", canvasSettings.panjang * canvasSettings.lebar, canvasSettings.jarakLangkah, canvasSettings.diameterDefault)
+luasLbl.TextColor3 = Color3.fromRGB(130, 225, 175)
+luasLbl.TextSize = 11
+luasLbl.Font = Enum.Font.GothamBold
+luasLbl.Parent = settingPage
+Instance.new("UICorner", luasLbl).CornerRadius = UDim.new(0, 6)
+
+local modeToggleBtn = Instance.new("TextButton")
+modeToggleBtn.Size = UDim2.new(1, -20, 0, 32)
+modeToggleBtn.Position = UDim2.new(0, 10, 0, 316)
+modeToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 56, 72)
+modeToggleBtn.Text = "Kontrol: Tombol (Tap ke Analog)"
+modeToggleBtn.TextColor3 = Color3.fromRGB(245, 248, 252)
+modeToggleBtn.TextSize = 11
+modeToggleBtn.Font = Enum.Font.GothamBold
+modeToggleBtn.BorderSizePixel = 0
+modeToggleBtn.Parent = settingPage
+Instance.new("UICorner", modeToggleBtn).CornerRadius = UDim.new(0, 6)
+
+local function applyControlModeUI()
+	local isAnalog = (canvasSettings.modeKontrol == "Analog")
+	tombolModeFrame.Visible = not isAnalog
+	analogModeFrame.Visible = isAnalog
+	modeToggleBtn.Text = isAnalog and "Kontrol: Analog (Tap ke Tombol)" or "Kontrol: Tombol (Tap ke Analog)"
+	modeToggleBtn.BackgroundColor3 = isAnalog and Color3.fromRGB(58, 125, 92) or Color3.fromRGB(48, 56, 72)
 end
 
-Canvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateCanvasSize)
+modeToggleBtn.MouseButton1Click:Connect(function()
+	canvasSettings.modeKontrol = (canvasSettings.modeKontrol == "Tombol") and "Analog" or "Tombol"
+	applyControlModeUI()
+end)
 
-local function autosaveLoop()
-    task.spawn(function()
-        while Screen.Parent do
-            task.wait(15)
-            saveData()
-        end
-    end)
+local saveSetBtn = Instance.new("TextButton")
+saveSetBtn.Size = UDim2.new(1, -20, 0, 34)
+saveSetBtn.Position = UDim2.new(0, 10, 0, 354)
+saveSetBtn.BackgroundColor3 = Color3.fromRGB(64, 118, 224)
+saveSetBtn.Text = "Simpan Pengaturan"
+saveSetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+saveSetBtn.TextSize = 12
+saveSetBtn.Font = Enum.Font.GothamBold
+saveSetBtn.BorderSizePixel = 0
+saveSetBtn.Parent = settingPage
+Instance.new("UICorner", saveSetBtn).CornerRadius = UDim.new(0, 6)
+
+local function syncSettings()
+	pBox.Text = tostring(canvasSettings.panjang)
+	lBox.Text = tostring(canvasSettings.lebar)
+	tBox.Text = tostring(canvasSettings.tinggi)
+	sBox.Text = tostring(canvasSettings.skala)
+	trBox.Text = tostring(canvasSettings.transparan)
+	jrBox.Text = tostring(canvasSettings.jarakLangkah)
+	dmBox.Text = tostring(canvasSettings.diameterDefault)
+	slBox.Text = tostring(canvasSettings.slotTerpilih)
+	canvasArea.CanvasSize = UDim2.new(0, canvasSettings.panjang * canvasSettings.skala, 0, canvasSettings.lebar * canvasSettings.skala)
+	luasLbl.Text = string.format(
+		"Luas: %d | Jarak: %d | Diameter: %d",
+		math.floor(canvasSettings.panjang * canvasSettings.lebar),
+		canvasSettings.jarakLangkah,
+		canvasSettings.diameterDefault
+	)
+	applyControlModeUI()
+	for _, it in pairs(objects) do
+		it.frame.BackgroundTransparency = canvasSettings.transparan
+	end
 end
 
-local function buildToolbarButtons()
-    local definitions = {
-        {"Objek", function()
-            CatalogPanel.Visible = not CatalogPanel.Visible
-        end},
-        {"Select", function()
-            ActiveTool = "Select"
-        end},
-        {"Hapus", deleteSelected},
-        {"Duplikat", duplicateSelected},
-        {"Reset", function()
-            Data.objects = {}
-            Data.roadNodes = {}
-            Data.roadEdges = {}
-            clearSelection()
-            saveData()
-            refreshAll()
-        end},
-        {"Putar", function()
-            rotateSelected(90)
-        end},
-        {"Simpan", saveData}
-    }
-    for index, definition in ipairs(definitions) do
-        local b = button(Toolbar, definition[1], definition[2], 75, 32)
-        b.Position = UDim2.fromOffset((index - 1) * 80, 0)
-    end
+saveSetBtn.MouseButton1Click:Connect(function()
+	canvasSettings.panjang = math.clamp(tonumber(pBox.Text) or canvasSettings.panjang, 200, 3000)
+	canvasSettings.lebar = math.clamp(tonumber(lBox.Text) or canvasSettings.lebar, 200, 3000)
+	canvasSettings.tinggi = math.clamp(tonumber(tBox.Text) or canvasSettings.tinggi, 10, 1000)
+	canvasSettings.skala = math.clamp(tonumber(sBox.Text) or canvasSettings.skala, 0.2, 10)
+	canvasSettings.transparan = math.clamp(tonumber(trBox.Text) or canvasSettings.transparan, 0, 0.9)
+	canvasSettings.jarakLangkah = math.clamp(tonumber(jrBox.Text) or canvasSettings.jarakLangkah, 5, 500)
+	canvasSettings.diameterDefault = math.clamp(tonumber(dmBox.Text) or canvasSettings.diameterDefault, 20, 1500)
+	if slBox.Text ~= "" then
+		canvasSettings.slotTerpilih = slBox.Text
+	end
+	syncSettings()
+end)
+
+local prevScroll = Instance.new("ScrollingFrame")
+prevScroll.Size = UDim2.new(1, 0, 1, 0)
+prevScroll.BackgroundColor3 = Color3.fromRGB(15, 18, 23)
+prevScroll.BorderSizePixel = 0
+prevScroll.ScrollBarThickness = 4
+prevScroll.Parent = pages["Preview"]
+Instance.new("UICorner", prevScroll).CornerRadius = UDim.new(0, 8)
+
+refreshPreview = function()
+	for _, ch in ipairs(prevScroll:GetChildren()) do
+		if ch:IsA("Frame") then
+			ch:Destroy()
+		end
+	end
+	local s = canvasSettings.skala
+	prevScroll.CanvasSize = UDim2.new(0, (canvasSettings.panjang * s) + 40, 0, (canvasSettings.lebar * s) + 40)
+	for _, obj in ipairs(serializeObjects()) do
+		local cFrame = Instance.new("Frame")
+		cFrame.Size = UDim2.new(0, obj.diameter * s, 0, obj.diameter * s)
+		cFrame.Position = UDim2.new(0, (obj.x + (obj.panjang * 0.5) - (obj.diameter * 0.5)) * s, 0, (obj.y + (obj.lebar * 0.5) - (obj.diameter * 0.5)) * s)
+		cFrame.BackgroundColor3 = Color3.fromRGB(obj.warna[1], obj.warna[2], obj.warna[3])
+		cFrame.BackgroundTransparency = 0.65
+		cFrame.BorderSizePixel = 0
+		cFrame.Parent = prevScroll
+		Instance.new("UICorner", cFrame).CornerRadius = UDim.new(1, 0)
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = string.format("%s (%s)\nD:%d", obj.alamat, obj.id, obj.diameter)
+		lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+		lbl.TextSize = 10
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextWrapped = true
+		lbl.Parent = cFrame
+	end
 end
 
-buildToolbarButtons()
-refreshAllPages()
-setPage("Canvas")
-autosaveLoop()
+local slotPage = pages["Slot"]
+local slotListScroll = Instance.new("ScrollingFrame")
+slotListScroll.Size = UDim2.new(0.45, -4, 1, 0)
+slotListScroll.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+slotListScroll.BorderSizePixel = 0
+slotListScroll.ScrollBarThickness = 3
+slotListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+slotListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+slotListScroll.Parent = slotPage
+Instance.new("UICorner", slotListScroll).CornerRadius = UDim.new(0, 8)
 
-ENV.CanvasMapsV2 = {
-    Data = Data,
-    Save = saveData,
-    Refresh = refreshAll,
-    AddObject = addObject,
-    DeleteSelected = deleteSelected,
-    SelectObject = selectObject,
-    SetPage = setPage,
-    Export = function()
-        return HttpService:JSONEncode(Data)
-    end
-}
+local slotListLayout = Instance.new("UIListLayout")
+slotListLayout.Padding = UDim.new(0, 5)
+slotListLayout.Parent = slotListScroll
 
-Main.Visible = true
-Bubble.Visible = true
+local slotPad = Instance.new("UIPadding")
+slotPad.PaddingTop = UDim.new(0, 6)
+slotPad.PaddingBottom = UDim.new(0, 6)
+slotPad.PaddingLeft = UDim.new(0, 6)
+slotPad.PaddingRight = UDim.new(0, 6)
+slotPad.Parent = slotListScroll
+
+local ioPanel = Instance.new("Frame")
+ioPanel.Size = UDim2.new(0.55, -2, 1, 0)
+ioPanel.Position = UDim2.new(0.45, 2, 0, 0)
+ioPanel.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+ioPanel.BorderSizePixel = 0
+ioPanel.Parent = slotPage
+Instance.new("UICorner", ioPanel).CornerRadius = UDim.new(0, 8)
+
+local exportBtn = Instance.new("TextButton")
+exportBtn.Size = UDim2.new(0.5, -8, 0, 32)
+exportBtn.Position = UDim2.new(0, 6, 0, 6)
+exportBtn.BackgroundColor3 = Color3.fromRGB(52, 145, 98)
+exportBtn.Text = "Ekspor"
+exportBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+exportBtn.TextSize = 11
+exportBtn.Font = Enum.Font.GothamBold
+exportBtn.BorderSizePixel = 0
+exportBtn.Parent = ioPanel
+Instance.new("UICorner", exportBtn).CornerRadius = UDim.new(0, 6)
+
+local importBtn = Instance.new("TextButton")
+importBtn.Size = UDim2.new(0.5, -8, 0, 32)
+importBtn.Position = UDim2.new(0.5, 2, 0, 6)
+importBtn.BackgroundColor3 = Color3.fromRGB(64, 118, 224)
+importBtn.Text = "Import"
+importBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+importBtn.TextSize = 11
+importBtn.Font = Enum.Font.GothamBold
+importBtn.BorderSizePixel = 0
+importBtn.Parent = ioPanel
+Instance.new("UICorner", importBtn).CornerRadius = UDim.new(0, 6)
+
+local jsonBox = Instance.new("TextBox")
+jsonBox.Size = UDim2.new(1, -12, 1, -46)
+jsonBox.Position = UDim2.new(0, 6, 0, 42)
+jsonBox.BackgroundColor3 = Color3.fromRGB(15, 18, 23)
+jsonBox.Text = ""
+jsonBox.PlaceholderText = "JSON peta..."
+jsonBox.TextColor3 = Color3.fromRGB(215, 235, 225)
+jsonBox.TextSize = 10
+jsonBox.Font = Enum.Font.Code
+jsonBox.MultiLine = true
+jsonBox.ClearTextOnFocus = false
+jsonBox.TextXAlignment = Enum.TextXAlignment.Left
+jsonBox.TextYAlignment = Enum.TextYAlignment.Top
+jsonBox.TextWrapped = true
+jsonBox.BorderSizePixel = 0
+jsonBox.Parent = ioPanel
+Instance.new("UICorner", jsonBox).CornerRadius = UDim.new(0, 6)
+
+local function buildExportPayload()
+	local nodes = {}
+	for _, o in ipairs(serializeObjects()) do
+		table.insert(nodes, {
+			id = o.id,
+			shape = o.shape,
+			address = {
+				label = o.alamat,
+				code = o.kodeAlamat,
+				category = o.kategori
+			},
+			metrics = {
+				x = o.x,
+				y = o.y,
+				width = o.panjang,
+				depth = o.lebar,
+				diameter = o.diameter,
+				radius = o.diameter * 0.5,
+				stepDistance = canvasSettings.jarakLangkah,
+				rotation = o.rotasi
+			},
+			style = {
+				color = { r = o.warna[1], g = o.warna[2], b = o.warna[3] },
+				transparency = canvasSettings.transparan
+			}
+		})
+	end
+	return {
+		source = "CanvasMaps",
+		format = "ClarityMaps",
+		version = "2.0",
+		slot = canvasSettings.slotTerpilih,
+		map = {
+			width = canvasSettings.panjang,
+			depth = canvasSettings.lebar,
+			height = canvasSettings.tinggi,
+			scale = canvasSettings.skala,
+			transparency = canvasSettings.transparan,
+			stepDistance = canvasSettings.jarakLangkah,
+			defaultDiameter = canvasSettings.diameterDefault,
+			controlMode = canvasSettings.modeKontrol
+		},
+		nodes = nodes
+	}
+end
+
+local function importPayload(raw)
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not ok or type(decoded) ~= "table" or decoded.format ~= "ClarityMaps" then
+		return
+	end
+	local m = decoded.map or {}
+	canvasSettings.panjang = tonumber(m.width) or canvasSettings.panjang
+	canvasSettings.lebar = tonumber(m.depth) or canvasSettings.lebar
+	canvasSettings.tinggi = tonumber(m.height) or canvasSettings.tinggi
+	canvasSettings.skala = tonumber(m.scale) or canvasSettings.skala
+	canvasSettings.transparan = tonumber(m.transparency) or canvasSettings.transparan
+	canvasSettings.jarakLangkah = tonumber(m.stepDistance) or canvasSettings.jarakLangkah
+	canvasSettings.diameterDefault = tonumber(m.defaultDiameter) or canvasSettings.diameterDefault
+	canvasSettings.modeKontrol = m.controlMode or canvasSettings.modeKontrol
+	canvasSettings.slotTerpilih = decoded.slot or canvasSettings.slotTerpilih
+
+	local loaded = {}
+	for _, n in ipairs(decoded.nodes or {}) do
+		local addr = n.address or {}
+		local met = n.metrics or {}
+		local st = n.style or {}
+		local col = st.color or {}
+		table.insert(loaded, {
+			id = n.id,
+			shape = n.shape or "Kotak",
+			alamat = addr.label or "Belum Ditandai",
+			kodeAlamat = addr.code or "NONE",
+			kategori = addr.category or "Umum",
+			x = tonumber(met.x) or 0,
+			y = tonumber(met.y) or 0,
+			panjang = tonumber(met.width) or 64,
+			lebar = tonumber(met.depth) or 64,
+			diameter = tonumber(met.diameter) or canvasSettings.diameterDefault,
+			rotasi = tonumber(met.rotation) or 0,
+			warna = { tonumber(col.r) or 85, tonumber(col.g) or 130, tonumber(col.b) or 210 }
+		})
+	end
+
+	syncSettings()
+	loadObjects(loaded)
+	savedSlots[canvasSettings.slotTerpilih] = {
+		nama = canvasSettings.slotTerpilih,
+		settings = table.clone(canvasSettings),
+		objects = loaded
+	}
+	rebuildSlotList()
+end
+
+rebuildSlotList = function()
+	for _, ch in ipairs(slotListScroll:GetChildren()) do
+		if ch:IsA("Frame") then
+			ch:Destroy()
+		end
+	end
+	for sName, sData in pairs(savedSlots) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 56)
+		row.BackgroundColor3 = (sName == canvasSettings.slotTerpilih) and Color3.fromRGB(38, 52, 78) or Color3.fromRGB(34, 39, 49)
+		row.BorderSizePixel = 0
+		row.Parent = slotListScroll
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -10, 0, 20)
+		lbl.Position = UDim2.new(0, 6, 0, 3)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = string.format("%s (%d)", sName, #(sData.objects or {}))
+		lbl.TextColor3 = Color3.fromRGB(240, 244, 250)
+		lbl.TextSize = 11
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Parent = row
+
+		local loadB = Instance.new("TextButton")
+		loadB.Size = UDim2.new(1, -12, 0, 24)
+		loadB.Position = UDim2.new(0, 6, 0, 27)
+		loadB.BackgroundColor3 = Color3.fromRGB(64, 118, 224)
+		loadB.Text = "Muat"
+		loadB.TextColor3 = Color3.fromRGB(255, 255, 255)
+		loadB.TextSize = 11
+		loadB.Font = Enum.Font.GothamBold
+		loadB.BorderSizePixel = 0
+		loadB.Parent = row
+		Instance.new("UICorner", loadB).CornerRadius = UDim.new(0, 5)
+
+		loadB.MouseButton1Click:Connect(function()
+			canvasSettings.slotTerpilih = sName
+			if sData.settings then
+				for k, v in pairs(sData.settings) do
+					canvasSettings[k] = v
+				end
+			end
+			syncSettings()
+			loadObjects(sData.objects)
+			rebuildSlotList()
+		end)
+	end
+end
+
+saveBtn.MouseButton1Click:Connect(function()
+	savedSlots[canvasSettings.slotTerpilih] = {
+		nama = canvasSettings.slotTerpilih,
+		settings = table.clone(canvasSettings),
+		objects = serializeObjects()
+	}
+end)
+
+saveSlotBtn.MouseButton1Click:Connect(function()
+	local idx = 1
+	while savedSlots["Slot_" .. tostring(idx)] do
+		idx += 1
+	end
+	local name = "Slot_" .. tostring(idx)
+	canvasSettings.slotTerpilih = name
+	savedSlots[name] = {
+		nama = name,
+		settings = table.clone(canvasSettings),
+		objects = serializeObjects()
+	}
+	rebuildSlotList()
+end)
+
+exportBtn.MouseButton1Click:Connect(function()
+	local enc = HttpService:JSONEncode(buildExportPayload())
+	jsonBox.Text = enc
+	if setclipboard then
+		pcall(setclipboard, enc)
+	end
+end)
+
+importBtn.MouseButton1Click:Connect(function()
+	importPayload(jsonBox.Text)
+end)
+
+local isMin = false
+local fullSz = mainPanel.Size
+local minSz = UDim2.new(0.94, 0, 0, 38)
+
+minBtn.MouseButton1Click:Connect(function()
+	isMin = not isMin
+	navBar.Visible = not isMin
+	pageHolder.Visible = not isMin
+	TweenService:Create(mainPanel, TweenInfo.new(0.16), { Size = isMin and minSz or fullSz }):Play()
+	minBtn.Text = isMin and "+" or "-"
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	screenGui:Destroy()
+end)
+
+syncSettings()
+rebuildSlotList()
